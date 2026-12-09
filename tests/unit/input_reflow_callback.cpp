@@ -253,8 +253,12 @@ int main() {
 
     // The timer is a pending-only child. It must advance at most once per app
     // update serial, even if the editor is composed repeatedly in that update.
+    // Keep the fixture large enough that one 3 ms slice cannot publish the
+    // whole generation after the font-resolution scope made plain measurement
+    // much faster; otherwise the pending/timer assertions stop exercising the
+    // scheduled path at all.
     std::string manyRows;
-    for (int i = 0; i < 380; ++i)
+    for (int i = 0; i < 4000; ++i)
         manyRows += "row " + std::to_string(i) + " 中文🙂 with words to wrap into another segment\n";
     Frame scheduleFrame;
     compose(scheduleFrame, manyRows, 360.0f, 20);

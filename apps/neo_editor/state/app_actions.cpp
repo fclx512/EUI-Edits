@@ -1,6 +1,8 @@
 #include "state/app_actions.h"
+#include "core/platform/async.h"
 #include "core/platform/platform.h"
 #include "core/render/image_source.h"
+#include "core/window/window_backend.h"
 #include "model/attachment.h"
 #include "model/heading_anchor.h"
 #include "model/session_storage.h"
@@ -135,7 +137,21 @@ void showToast(AppState& state, std::string title, std::string message) {
     app::requestUpdate();
 }
 
+namespace {
+
+// 取消排队中的后台读取：新的打开/新建/切图请求优先，迟到的结果按请求号丢弃。
+void cancelBackgroundOpen(AppState& state) {
+    if (state.openingPath.empty() && !state.pendingLoadedDocument) return;
+    ++state.openingRequest;
+    state.openingPath.clear();
+    state.pendingLoadedDocument.reset();
+    state.pendingLoadedPath.clear();
+}
+
+} // namespace
+
 void newDocument(AppState& state) {
+    cancelBackgroundOpen(state);
     if (!createDocumentTab(state)) return;
     state.newDocumentLanguage = state.pendingNewMarkdown ? "markdown" : "text";
     state.pendingNewMarkdown = false; state.languageOverride.clear(); state.wrapOverride = -1;
@@ -155,6 +171,9 @@ void newDocument(AppState& state) {
 }
 
 bool openImagePreview(AppState& state, const std::string& path) {
+    // Switching to an image supersedes any text file still being read in the
+    // background; otherwise its late result would steal the active page.
+    cancelBackgroundOpen(state);
     std::error_code error;
     const auto absolute = std::filesystem::absolute(textfile::pathFromUtf8(path), error).lexically_normal();
     const auto resolved = error ? path : textfile::pathToUtf8(absolute);
@@ -209,20 +228,24 @@ bool openImagePreview(AppState& state, const std::string& path) {
     return true;
 }
 
-bool loadDocument(AppState& state, const std::string& path) {
-    if (filetypes::image(path)) return openImagePreview(state, path);
-    clearTabCloseAnchor(state);
-    for (const auto id : state.tabOrder) {
-        const auto* document = documentTab(state, id);
-        if (document && sameDocumentFile(document->path, path)) return activateDocumentTab(state, id);
-    }
-    auto loaded = filesafety::load(path);
+// 一次已完成的读取 → 文档页。同步打开与后台读取共用：这里只碰状态与文档库，
+// 不再读盘，所以可以在 compose 的采纳点直接调用。
+bool adoptLoadedDocument(AppState& state, const std::string& path, filesafety::Loaded loaded) {
     textfile::LoadResult& result = loaded.result;
     if (!result.ok) {
         showToast(state, i18n::tr("safety.open_failed"), result.error);
         return false;
     }
-
+    if (tracelog::enabled()) {
+        tracelog::event("open-bytes", 0, "bytes=" + std::to_string(result.document.text.size()));
+    }
+    tracelog::Span adoptSpan("open-adopt");
+    // 后台读取有等待窗口：期间同一文件可能已由别的入口打开，采纳前再查一次，
+    // 已有的页直接切过去，不制造第二份。
+    for (const auto id : state.tabOrder) {
+        const auto* document = documentTab(state, id);
+        if (document && sameDocumentFile(document->path, path)) return activateDocumentTab(state, id);
+    }
     // Reuse only the initial pristine blank tab. Every edited or explicit new tab survives.
     if (!(state.tabOrder.size() == 1 && state.tabId == 1 && state.path.empty() && !state.dirty() && state.doc.text.empty()) &&
         !createDocumentTab(state)) return false;
@@ -256,6 +279,73 @@ bool loadDocument(AppState& state, const std::string& path) {
     refreshTabPresentation(state);
     persistDocumentSession(state);
     return true;
+}
+
+namespace {
+
+// 大文件读取放后台：openingPath 驱动"正在打开"占位，完成回调只在主线程跑。
+// 返回值只表示任务是否被受理；受理失败时调用方退回同步打开。
+bool beginBackgroundOpen(AppState& state, const std::string& path) {
+    const std::uint64_t request = ++state.openingRequest;
+    state.openingPath = path;
+    state.pendingLoadedDocument.reset();
+    state.pendingLoadedPath.clear();
+    app::requestUpdate();
+    // 完成回调只服务进程单例：测试里用局部 AppState 时退回同步打开，不写错对象。
+    if (&state != &neo::state()) return false;
+    const bool started = core::async::restart(
+        "neo.open.document",
+        [path] {
+            tracelog::Span span("open-load");
+            return filesafety::load(path);
+        },
+        [request, path](core::async::Result<filesafety::Loaded>& result) {
+            AppState& s = neo::state();
+            if (s.openingRequest != request) return;  // 已被更新的打开取代
+            s.openingPath.clear();
+            if (!result.ok) {
+                showToast(s, i18n::tr("safety.open_failed"), result.error);
+                app::requestUpdate();
+                return;
+            }
+            // Take ownership instead of copying the whole decoded document on
+            // the UI thread; the worker no longer needs this result.
+            s.pendingLoadedDocument = std::make_unique<filesafety::Loaded>(std::move(result.value));
+            s.pendingLoadedPath = path;
+            app::requestUpdate();
+        });
+    return started;
+}
+
+} // namespace
+
+void tickPendingOpenDocument(AppState& state) {
+    if (!state.pendingLoadedDocument) return;
+    // 模态事务期间只持有结果：不抢对话框、不在保存/关闭确认之上换页。
+    if (documentModalOpen(state)) return;
+    auto loaded = std::move(*state.pendingLoadedDocument);
+    const std::string path = std::move(state.pendingLoadedPath);
+    state.pendingLoadedDocument.reset();
+    state.pendingLoadedPath.clear();
+    adoptLoadedDocument(state, path, std::move(loaded));
+    app::requestUpdate();
+}
+
+bool loadDocument(AppState& state, const std::string& path) {
+    // 同步打开取代排队中的后台读取（用户后来又点了别的文件）。
+    cancelBackgroundOpen(state);
+    if (filetypes::image(path)) return openImagePreview(state, path);
+    clearTabCloseAnchor(state);
+    for (const auto id : state.tabOrder) {
+        const auto* document = documentTab(state, id);
+        if (document && sameDocumentFile(document->path, path)) return activateDocumentTab(state, id);
+    }
+    // 打开链路的分段计时：open-load 是主线程上的三次全文读取（inspect→decode→inspect），
+    // 之后的 on-frame 布局由既有的 editor-view / lp-plan / lp-decorations 分段记录。
+    // 大文档的一次打开横跨"请求当帧"和"下一帧布局"，两段分开看才归因得准。
+    tracelog::Span loadSpan("open-load");
+    auto loaded = filesafety::load(path);
+    return adoptLoadedDocument(state, path, std::move(loaded));
 }
 
 void retryUnavailableDocument(AppState& state) {    if (!state.unavailable || documentModalOpen(state)) return;
@@ -362,7 +452,7 @@ void restoreStartupDocument(AppState& state, const std::string& commandLinePath)
         }
     }
     if (!commandLinePath.empty()) {
-        loadDocument(state, commandLinePath);
+        requestOpenPath(state, commandLinePath);
     }
     // 初始化/恢复：建立展示分组（首帧绘制即可显示正确库色）。
     refreshTabPresentation(state);
@@ -383,7 +473,7 @@ void openFileFromDialog(AppState& state) {
         showToast(state, i18n::tr("safety.open_failed"), result.error.empty() ? i18n::tr("safety.dialog_empty") : result.error);
         return;
     }
-    loadDocument(state, result.paths.front());
+    requestOpenPath(state, result.paths.front());
 }
 
 void openRecentFile(AppState& state, std::size_t index) {
@@ -1134,6 +1224,32 @@ void navigateToVaultPath(AppState& state, std::string text) {
 
 void requestOpenPath(AppState& state, const std::string& path) {
     if (path.empty() || documentModalOpen(state)) return;
+    if (!filetypes::image(path)) {
+        // 已打开的同路径页直接切换，不读盘。
+        for (const auto id : state.tabOrder) {
+            const auto* document = documentTab(state, id);
+            if (document && sameDocumentFile(document->path, path)) {
+                // The user switched to an existing page; a pending background
+                // open is no longer wanted and must not replace the active tab.
+                cancelBackgroundOpen(state);
+                clearTabCloseAnchor(state);
+                activateDocumentTab(state, id);
+                return;
+            }
+        }
+        std::error_code error;
+        const auto size = std::filesystem::file_size(textfile::pathFromUtf8(path), error);
+        if (!error && size >= kBackgroundOpenBytes) {
+            // 同一个文件正在后台读取：保持等待，不要退化成再读一遍（那会卡主线程）。
+            if (!state.openingPath.empty() && sameDocumentFile(state.openingPath, path)) return;
+            if (beginBackgroundOpen(state, path)) {
+                // 与同步打开一致：新页出现即撤销上一条"关闭后连续点击"的会话锚点。
+                clearTabCloseAnchor(state);
+                tracelog::event("open-background", state.openingRequest);
+                return;
+            }
+        }
+    }
     loadDocument(state, path);
 }
 
@@ -1496,6 +1612,57 @@ void vaultDeleteEntry(AppState& state, const std::string& relative, bool isDir) 
     app::requestUpdate();
 }
 
+void vaultRevealEntry(AppState& state, const std::string& relative) {
+    if (documentModalOpen(state)) return;
+    if (state.vaultRoot.empty() || relative.empty()) {
+        showToast(state, i18n::tr("safety.reveal_failed"), i18n::tr("safety.vault_reveal_unavailable"));
+        return;
+    }
+    const platform::DeleteResult result = platform::revealVaultEntry(state.vaultRoot, relative);
+    if (result.status == platform::DeleteStatus::Error) {
+        // 共用校验返回的是 delete.* 文案（"删除路径…"），对只读的"显示"是错位的
+        // 说法。校验失败与 Shell 失败对用户同样无区别可操作，统一给中性说明。
+        showToast(state, i18n::tr("safety.reveal_failed"), i18n::tr("safety.reveal_rejected"));
+    }
+}
+
+void vaultCopyPath(AppState& state, const std::string& relative) {
+    if (documentModalOpen(state)) return;
+    if (state.vaultRoot.empty() || relative.empty()) {
+        showToast(state, i18n::tr("safety.copy_path_failed"), i18n::tr("safety.vault_path_unavailable"));
+        return;
+    }
+    // Same containment rules as delete/reveal: never hand out a path that
+    // resolved outside the selected library root.
+    const platform::DeleteResult check = platform::validateVaultDeleteTarget(state.vaultRoot, relative);
+    if (check.status == platform::DeleteStatus::Error) {
+        // 同上：不把删除专用文案透给"复制"。
+        showToast(state, i18n::tr("safety.copy_path_failed"), i18n::tr("safety.copy_path_rejected"));
+        return;
+    }
+    // The library root can be a relative directory typed into the address bar
+    // (navigateToVaultPath stores it verbatim), so a plain root/entry join can
+    // still be relative. Force an absolute path: users paste this into shells.
+    std::error_code error;
+    const std::filesystem::path absolutePath =
+        std::filesystem::absolute(textfile::pathFromUtf8(vaultAbsolutePath(state, relative)), error);
+    if (error || absolutePath.empty()) {
+        showToast(state, i18n::tr("safety.copy_path_failed"), i18n::tr("safety.vault_path_unavailable"));
+        return;
+    }
+    const std::string absolute = textfile::pathToUtf8(absolutePath.lexically_normal());
+
+    // setClipboardText returns void on every backend and fails silently when the
+    // clipboard is locked by another process. Read it back instead of assuming
+    // success, so a failed write never reports "copied".
+    core::window::setClipboardText(absolute);
+    if (core::window::clipboardText(core::window::mainWindowHandle()) != absolute) {
+        showToast(state, i18n::tr("safety.copy_path_failed"), i18n::tr("safety.clipboard_busy"));
+        return;
+    }
+    showToast(state, i18n::tr("vault.path_copied"), absolute);
+}
+
 void openLinkTarget(AppState& state, std::string target, const std::string& docDir) {
     if (documentModalOpen(state)) return;
     // A newer navigation supersedes an unresolved link from this document.
@@ -1578,6 +1745,13 @@ void openLinkTarget(AppState& state, std::string target, const std::string& docD
 
 void resolvePendingLinkAnchor(AppState& state, const LpPlan& plan, const std::string& planText) {
     if (!state.linkAnchorPending) return;
+    // A degraded large document has no Live Preview plan, so a heading
+    // fragment would wait forever. End it with a clear message instead.
+    if (state.largeDocument()) {
+        cancelPendingLinkAnchor(state);
+        showToast(state, i18n::tr("safety.link_failed"), i18n::tr("safety.link_large_document"));
+        return;
+    }
     if (state.pendingLinkTabId != state.tabId || state.pendingLinkPath != state.path) {
         cancelPendingLinkAnchor(state);
         return;

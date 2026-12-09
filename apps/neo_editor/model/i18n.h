@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -51,18 +52,27 @@ inline std::string systemLanguage() {
 }
 inline std::string& preferenceStorage() { static std::string value = "system"; return value; }
 inline std::string& languageStorage() { static std::string value = systemLanguage(); return value; }
+// Background readers (file decoding, image parsing) call tr()/format() off the UI
+// thread while the settings page may change the language. Keep the language the
+// translators read in an atomic flag; the string storage stays UI-thread only.
+inline std::atomic<bool>& chineseStorage() {
+    static std::atomic<bool> value{languageStorage() == "zh-CN"};
+    return value;
+}
+inline bool isChinese() { return chineseStorage().load(std::memory_order_relaxed); }
 inline const std::string& preference() { return preferenceStorage(); }
 inline const std::string& language() { return languageStorage(); }
 inline void setPreference(const std::string& value) {
     preferenceStorage() = normalizePreference(value);
     languageStorage() = preferenceStorage() == "system" ? systemLanguage() : preferenceStorage();
+    chineseStorage().store(languageStorage() == "zh-CN", std::memory_order_relaxed);
 }
 inline void initialize(const std::string& settingsPref) { setPreference(settingsPref); }
 inline const char* tr(const char* stableId) {
     if (!stableId) return "";
     for (const auto& message : messages) {
         if (std::strcmp(message.id, stableId) == 0) {
-            return language() == "zh-CN" && message.zh && *message.zh ? message.zh : message.en;
+            return isChinese() && message.zh && *message.zh ? message.zh : message.en;
         }
     }
     // Unknown IDs stay diagnosable; every shipped call is checked by the catalog test.

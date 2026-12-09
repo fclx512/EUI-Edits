@@ -108,7 +108,6 @@ foreach ($path in @($repo, $BuildDirectory)) {
 }
 $name = "EUI-Edits-$Version-windows-x64.exe"
 $publishedExe = Join-Path $OutputDirectory $name
-$shaFile = $publishedExe + '.sha256'
 if (Test-Path -LiteralPath $OutputDirectory) {
     $existingOutput = @(Get-ChildItem -LiteralPath $OutputDirectory -Force)
     if ($existingOutput.Count -gt 0) { throw 'OutputDirectory must be empty. Existing files are never removed or overwritten.' }
@@ -144,11 +143,10 @@ foreach ($requiredText in @('Apache License', 'FREETYPE LICENSES',
 
 Copy-Item -LiteralPath $exe -Destination $publishedExe
 $exeHash = (Get-FileHash -LiteralPath $publishedExe -Algorithm SHA256).Hash.ToLowerInvariant()
-$utf8 = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText($shaFile, ($exeHash + '  ' + [IO.Path]::GetFileName($publishedExe) + "`n"), $utf8)
 $publishedHash = (Get-FileHash -LiteralPath $publishedExe -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($publishedHash -ne $exeHash) { throw 'Published executable hash changed after copying.' }
 Write-Output "Executable: $publishedExe"
-Write-Output "SHA256 file: $shaFile"
+# The digest is kept in the local receipt and build log; GitHub shows it on the
+# release asset, so no separate checksum file is published.
 Write-Output "SHA256: $exeHash"
 Write-Output 'Standalone EXE, embedded resources, and license export verified from an empty directory. A real GUI run remains a separate acceptance step.'

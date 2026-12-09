@@ -54,6 +54,16 @@ inline constexpr float kMaximumUiFontSize = 18.0f;
 inline constexpr float kDefaultUiFontSize = 14.0f;
 // kUiFontFamily（默认正文字体）随纯样式数据在 model/style_schema.h。
 
+// ── 大文档策略 ─────────────────────────────────────────────────────────────
+// 超过阈值的正文按纯文本呈现：不再生成语法高亮 / Live Preview 装饰。
+// 实测评测（Release x64、本机 SSD、软件光栅）：4.4 MB JSON 的整篇着色约 360 ms，
+// 关闭后首帧只剩整篇排版约 230 ms；4.2 MB Markdown 的 LP 计划+装饰约 265 ms。
+// 1 MiB 以下保留全部特性，最坏打开耗时约 150 ms。
+inline constexpr std::size_t kLargeDocumentBytes = 1024u * 1024u;
+// 超过这个大小的文件改在后台线程读取（三次全文读 + 解码），主线程只显示“正在打开”。
+// 512 KiB 以下同步打开更快：本机三次读通常 1–2 ms，不值得多一个占位帧。
+inline constexpr std::size_t kBackgroundOpenBytes = 512u * 1024u;
+
 enum class EditorMode { Simple = 0, Vault = 1 };
 enum class VaultTab { Files = 0, Outline };
 enum class PendingAction { None, NewDocument, OpenFile, OpenPath, ReloadWithEncoding, CloseWindow, CloseTab };
@@ -249,6 +259,8 @@ struct DocumentSession : VaultContext {
     bool recoveryPendingWrite = false;
     bool imageDocument() const { return !imagePreviewPath.empty(); }
     bool dirty() const { return !imageDocument() && revision != savedRevision; }
+    // 大文档降级：超过阈值时按纯文本呈现，不再生成语法高亮 / Live Preview 装饰。
+    bool largeDocument() const { return !imageDocument() && doc.text.size() >= kLargeDocumentBytes; }
     std::string displayName() const {
         return path.empty() ? std::string(i18n::tr("safety.unsaved_name")) : textfile::fileName(path);
     }
@@ -449,6 +461,14 @@ struct AppState : DocumentSession {
     std::string toastTitle;
     std::string toastMessage;
 
+    // 大文件后台打开（2026-12-07）：openingPath 非空表示正在后台读取，界面保持可交互。
+    // openingRequest 用来丢弃过期/被取代的完成回调；读取结果先落到 pendingLoadedDocument，
+    // 由每帧 tickPendingOpenDocument 在没有模态事务时采纳（模态期间持有，不抢占对话框）。
+    std::string openingPath;
+    std::uint64_t openingRequest = 0;
+    std::unique_ptr<filesafety::Loaded> pendingLoadedDocument;
+    std::string pendingLoadedPath;
+
 
 
     enum class RiskAction { None, Confirm };
@@ -612,6 +632,12 @@ inline bool revealFoldsAtByte(AppState& appState,
 inline bool applyPendingFindReveal(AppState& appState,
                                    components::input_detail::InputModel::InputState& input) {
     if (appState.pendingFindRevealByte < 0) {
+        return false;
+    }
+    // 大文档降级不生成装饰，也不建立 lp 计划（见 decorationsForEditor）：折叠不可能
+    // 存在，别让它每帧排队等一个永远不会就绪的计划（否则等于空转要帧）。
+    if (appState.largeDocument()) {
+        appState.pendingFindRevealByte = -1;
         return false;
     }
     return !revealFoldsAtByte(appState, input, appState.pendingFindRevealByte);

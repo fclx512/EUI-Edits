@@ -420,6 +420,40 @@ int main() {
     neo::restoreStartupDocument(startup, {});
     check(startup.path.empty() && startup.doc.text.empty() && !startup.dirty(),
           "plain startup ignores stale last_file and starts blank");
+    // Background reads finish off the frame loop; adoption must wait for modal
+    // transactions so a pending dialog is never replaced by a new page.
+    {
+        neo::AppState state;
+        const auto pendingFile = dir / "pending-open.txt";
+        put(pendingFile, "from background\n");
+        const std::string pendingPath = neo::textfile::pathToUtf8(pendingFile);
+        state.pendingLoadedDocument = std::make_unique<neo::filesafety::Loaded>(neo::filesafety::load(pendingPath));
+        state.pendingLoadedPath = pendingPath;
+        state.pending = neo::PendingAction::OpenFile;
+        neo::tickPendingOpenDocument(state);
+        check(state.path.empty() && state.pendingLoadedDocument && state.pendingLoadedPath == pendingPath,
+              "completed background open stays pending while a modal transaction is active");
+        state.pending = neo::PendingAction::None;
+        neo::tickPendingOpenDocument(state);
+        check(state.path == pendingPath && state.doc.text == "from background\n" && !state.pendingLoadedDocument &&
+              state.pendingLoadedPath.empty() && state.tabOrder.size() == 1,
+              "background open adopts once the modal transaction ends");
+    }
+    // Activating an already-open tab is a newer navigation intent; it must
+    // cancel a background read that would otherwise steal the page later.
+    {
+        const auto openFile = dir / "already-open.txt";
+        put(openFile, "already open\n");
+        auto cancelState = opened(openFile);
+        cancelState.openingPath = neo::textfile::pathToUtf8(dir / "still-loading.txt");
+        cancelState.pendingLoadedPath = cancelState.openingPath;
+        cancelState.pendingLoadedDocument = std::make_unique<neo::filesafety::Loaded>();
+        const auto before = cancelState.openingRequest;
+        neo::requestOpenPath(cancelState, cancelState.path);
+        check(cancelState.openingPath.empty() && !cancelState.pendingLoadedDocument &&
+              cancelState.pendingLoadedPath.empty() && cancelState.openingRequest == before + 1,
+              "activating an already-open tab cancels a pending background open");
+    }
     // Real rename action flow retains dirty text and keeps rejected prompts editable.
     auto renameState = opened(dir / "renamed.md");
     renameState.editorStateDirty = false;

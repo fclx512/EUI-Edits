@@ -3307,8 +3307,11 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
             cancelWidthReflow(state);
             return WidthReflowStep::Cancelled;
         }
+        // The job measures line by line; keep the same font-resolution memo the
+        // synchronous path uses, otherwise plain large documents re-resolve the
+        // font file for every row (see rebuildLayoutFull).
         std::optional<core::TextPrimitive::FontResolutionScope> fontScope;
-        if (!job->decorations().empty()) fontScope.emplace();
+        fontScope.emplace();
         while (opBudget && std::chrono::steady_clock::now() < deadline) {
             --opBudget;
             if (!job->tablePlanReady) {
@@ -3582,7 +3585,10 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
         }
 
         const bool decorated = !nextDecorations.empty();
-        if (multiline && inputsUnchanged) {
+        // 装饰从有到无（正文越过 1 MiB 降级阈值）时，未改行仍带着旧的 holes、
+        // 隐藏标记和折叠几何；逐行增量会复用它们，必须整份按无装饰重排。
+        const bool decorationsRemoved = !decorated && !activeDecorations(state).empty();
+        if (multiline && inputsUnchanged && !decorationsRemoved) {
             // 文本（和/或装饰）变了，但测量输入没变 → 统一的逐行增量（T4 C）：
             // 受影响行重测、区间外整行复用并平移绝对偏移。装饰场景判据不过就落到
             // 下面的全量；无装饰场景沿用原来的段落级增量。
@@ -3620,10 +3626,13 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
                                   bool multiline,
                                   LineDecorationView nextDecorations,
                                   const LineDecorationSnapshot& snapshot = {}) {
-        // Only styled full reflows benefit from repeated font-file resolution.
-        // Keep unchanged layouts and plain-text measurements on their old path.
+        // Every multiline full measure resolves the font file once per line unless a
+        // scope memo is active. Plain large documents hit this hardest (a 4 MB JSON
+        // measured 4.0 s vs 0.24 s with the scope), because the code-font presets
+        // probe several candidate files on the fallback path. The scope is a tiny
+        // thread-local memo, so it is always worth it for multiline measurement.
         std::optional<core::TextPrimitive::FontResolutionScope> fontResolutionScope;
-        if (!nextDecorations.empty()) fontResolutionScope.emplace();
+        if (multiline) fontResolutionScope.emplace();
         ++debugLayoutStats().full;
         if (multiline) {
             const bool reuseIntrinsic = state.layoutCacheValid && state.cachedMultiline &&

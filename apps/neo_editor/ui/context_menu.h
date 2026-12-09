@@ -71,7 +71,8 @@ inline std::vector<MenuItem> editorContextMenuItems(bool markdown, bool onLink, 
 
 // 右键实际命中的链接目标（菜单打开/分发时都按保存的命中字节重查）。
 inline LinkTarget linkTargetUnderCursor(const AppState& state, eui::Ui& ui) {
-    if (!state.markdownCapable()) return {};
+    // 大文档降级没有装饰表，右键命中也拿不到链接字节；不要为一次右键整篇解析 plan。
+    if (!state.markdownCapable() || state.largeDocument()) return {};
     using InputModel = components::input_detail::InputModel;
     const InputModel::InputState& inputState = ui.state<InputModel::InputState>(editorInputId(state));
     if (inputState.contextLinkByte < 0) {
@@ -87,7 +88,7 @@ inline bool editorHasSelection(const AppState& state, eui::Ui& ui) {
 }
 
 inline int currentHeadingLevel(const AppState& state, eui::Ui& ui) {
-    if (!state.markdownCapable()) return 0;
+    if (!state.markdownCapable() || state.largeDocument()) return 0;
     using InputModel = components::input_detail::InputModel;
     const InputModel::InputState& inputState = ui.state<InputModel::InputState>(editorInputId(state));
     const LpPlan& plan = lp::cachedPlan(state.doc.text);

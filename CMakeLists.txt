@@ -917,6 +917,7 @@ if(EUI_BUILD_TEST_FIXTURES)
     # These fixtures supply their own Shell/dialog/settings doubles and compile
     # the same application code with the same options.
     add_library(eui_neoeditor_action_test_objects OBJECT EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/vault_read_action_stubs.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/apps/neo_editor/platform/vault_rename.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/apps/neo_editor/state/app_actions.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/apps/neo_editor/state/document_tabs.cpp"

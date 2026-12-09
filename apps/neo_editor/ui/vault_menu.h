@@ -18,10 +18,10 @@
 #include <string>
 #include <vector>
 
-// 文档库右键菜单（2026-09-26）：条目上右键 → 打开 / 新建文件 / 新建文件夹 /
-// 重命名 / 删除。菜单复用 components::contextMenu（与编辑区右键菜单同一套），
-// 新建/重命名的输入与删除确认用 components::dialog + components::input。
-// 菜单回调发生在事件阶段，文件 IO 走 app_actions 的 vault* 入口。
+// 文档库右键菜单（2026-09-26）：条目上右键 → 打开 / 在此处新建文件 / 在此处新建文件夹 /
+// 在资源管理器中显示 / 复制文件路径 / 重命名 / 删除。菜单复用 components::contextMenu
+// （与编辑区右键菜单同一套），新建/重命名的输入与删除确认用 components::dialog +
+// components::input。菜单回调发生在事件阶段，文件 IO 走 app_actions 的 vault* 入口。
 namespace neo {
 namespace vault_menu_detail {
 
@@ -37,15 +37,55 @@ inline std::string parentOf(const std::string& relative, bool isDir) {
     return slash == std::string::npos ? std::string{} : relative.substr(0, slash);
 }
 
+// 菜单槽位。分隔线只是前一项的呈现属性（components::contextMenu 里
+// separatorBefore 只加间距和细线，不占索引），所以槽位可以固定成枚举。
+// 非 Windows 不提供"显示"，那个槽位在两侧都跳过，索引才不会错位。
+enum class VaultMenuSlot : int {
+    NewFile = 0,
+    NewFolder,
+    Reveal,
+    CopyPath,
+    Rename,
+    Delete,
+};
+
+inline bool vaultRevealSupported() {
+#if defined(_WIN32)
+    return true;
+#else
+    return false;
+#endif
+}
+
+// 固定槽位 → 菜单索引：显示项不可用时它后面的每一项都前移一位。
+inline int vaultMenuIndex(VaultMenuSlot slot) {
+    const int value = static_cast<int>(slot);
+    if (vaultRevealSupported() || value < static_cast<int>(VaultMenuSlot::Reveal)) {
+        return value;
+    }
+    return value - 1;
+}
+
 inline std::vector<MenuItem> vaultContextMenuItems(bool isDir) {
     std::vector<MenuItem> items;
     if (!isDir) {
         items.emplace_back(i18n::tr("vault.open"));
+        items.emplace_back(MenuItem(i18n::tr("vault.new_file")).withSeparatorBefore());
+    } else {
+        items.emplace_back(i18n::tr("vault.new_file"));
     }
-    items.emplace_back(i18n::tr("vault.new_file"));
     items.emplace_back(i18n::tr("vault.new_folder"));
-    items.emplace_back(i18n::tr("vault.rename"));
-    items.emplace_back(MenuItem(i18n::tr("vault.delete")).withSeparatorBefore());
+    // 只读动作放中间，破坏性动作（重命名/删除）留在最后并各自单独分组。
+    if (vaultRevealSupported()) {
+        items.emplace_back(MenuItem(i18n::tr("vault.reveal")).withSeparatorBefore());
+        items.emplace_back(i18n::tr(isDir ? "vault.copy_directory_path" : "vault.copy_path"));
+    } else {
+        items.emplace_back(
+            MenuItem(i18n::tr(isDir ? "vault.copy_directory_path" : "vault.copy_path"))
+                .withSeparatorBefore());
+    }
+    items.emplace_back(MenuItem(i18n::tr("vault.rename")).withSeparatorBefore());
+    items.emplace_back(i18n::tr("vault.delete"));
     return items;
 }
 
@@ -60,23 +100,31 @@ inline void dispatchVaultContextItem(AppState& state, int index) {
         }
         --index;
     }
-    switch (index) {
-        case 0:  // 新建文件
-        case 1:  // 新建文件夹
-            state.vaultPromptKind = index == 0 ? VaultPromptKind::NewFile : VaultPromptKind::NewFolder;
-            state.vaultPromptText.clear();
-            state.vaultPromptError.clear();
-            state.vaultPromptFocusPending = true;
-            state.vaultRenameReturnToRow = false;
-            return;
-        case 2:  // 重命名：输入框预填当前名称
-            beginVaultRename(state, target, isDir, state.vaultRowFocusedPath == target);
-            return;
-        case 3:  // 删除（确认弹窗另开）
-            state.vaultDeletePending = true;
-            return;
-        default:
-            return;
+    if (index == vaultMenuIndex(VaultMenuSlot::NewFile) ||
+        index == vaultMenuIndex(VaultMenuSlot::NewFolder)) {
+        const bool isFile = index == vaultMenuIndex(VaultMenuSlot::NewFile);
+        state.vaultPromptKind = isFile ? VaultPromptKind::NewFile : VaultPromptKind::NewFolder;
+        state.vaultPromptText.clear();
+        state.vaultPromptError.clear();
+        state.vaultPromptFocusPending = true;
+        state.vaultRenameReturnToRow = false;
+        return;
+    }
+    if (index == vaultMenuIndex(VaultMenuSlot::Reveal)) {
+        vaultRevealEntry(state, target);
+        return;
+    }
+    if (index == vaultMenuIndex(VaultMenuSlot::CopyPath)) {
+        vaultCopyPath(state, target);
+        return;
+    }
+    if (index == vaultMenuIndex(VaultMenuSlot::Rename)) {  // 输入框预填当前名称
+        beginVaultRename(state, target, isDir, state.vaultRowFocusedPath == target);
+        return;
+    }
+    if (index == vaultMenuIndex(VaultMenuSlot::Delete)) {  // 确认弹窗另开
+        state.vaultDeletePending = true;
+        return;
     }
 }
 

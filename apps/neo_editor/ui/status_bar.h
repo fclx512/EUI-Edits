@@ -97,7 +97,10 @@ inline void statusBarView(eui::Ui& ui, AppState& state, float width) {
 
     const std::string nameText = state.displayName();
     std::string locationText;
-    if (state.recovered) {
+    if (!state.openingPath.empty()) {
+        // 大文件在后台读取：状态栏给出明确反馈；当前文档保持原样不动。
+        locationText = i18n::format("status.opening", {{"name", textfile::fileName(state.openingPath)}});
+    } else if (state.recovered) {
         locationText = state.recoveredFrom.empty() ? std::string(i18n::tr("status.recovered"))
                                                   : i18n::format("status.recovered_from", {{"path", state.recoveredFrom}});
     } else if (state.path.empty()) {
@@ -109,9 +112,11 @@ inline void statusBarView(eui::Ui& ui, AppState& state, float width) {
     if (state.recoveryWriteWarning) locationText = i18n::tr("tabs.recovery_unavailable");
 
     // 编码按文档记录的实际编码显示（UTF-8/UTF-16 LE/GBK/…），BOM 与换行风格随后。
-    const std::string metaText = textfile::encodingLabel(state.doc) +
-                                 (state.doc.hadBom ? std::string(" BOM") : std::string()) + " · " +
-                                 (state.doc.lineEnding == textfile::LineEnding::CrLf ? "CRLF" : "LF");
+    std::string metaText = textfile::encodingLabel(state.doc) +
+                           (state.doc.hadBom ? std::string(" BOM") : std::string()) + " · " +
+                           (state.doc.lineEnding == textfile::LineEnding::CrLf ? "CRLF" : "LF");
+    // 大文件降级是用户可见的状态变化：在状态栏说明"当前按纯文本呈现"。
+    if (state.largeDocument()) metaText += std::string(" · ") + i18n::tr("status.large_document");
     const std::string linesText = i18n::format("status.lines", {{"count", std::to_string(state.stats.lines)}});
     const std::string charsText = i18n::format("status.characters", {{"count", std::to_string(state.stats.characters)}});
 

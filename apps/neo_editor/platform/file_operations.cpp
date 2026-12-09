@@ -14,6 +14,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #endif
 
 namespace neo::platform {
@@ -190,6 +191,67 @@ DeleteResult deleteVaultEntry(const std::string& vaultRoot,
         return {DeleteStatus::Error, error.message()};
     }
     return {DeleteStatus::Success, i18n::tr("delete.permanent_done")};
+#endif
+}
+
+#if defined(_WIN32)
+namespace {
+
+// SHOpenFolderAndSelectItems needs COM on the calling thread. S_OK and S_FALSE
+// both bump the per-thread count, so both must pair with CoUninitialize;
+// RPC_E_CHANGED_MODE means COM is already there under another model and must
+// not be uninitialized here.
+bool ensureComInitialized(bool& shouldUninitialize) {
+    shouldUninitialize = false;
+    const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(result)) {
+        shouldUninitialize = true;
+        return true;
+    }
+    return result == RPC_E_CHANGED_MODE;
+}
+
+} // namespace
+#endif
+
+DeleteResult revealVaultEntry(const std::string& vaultRoot,
+                              const std::string& relativePath) {
+    std::filesystem::path target;
+    std::string errorMessage;
+    if (!resolveVaultTarget(vaultRoot, relativePath, target, errorMessage)) {
+        return {DeleteStatus::Error, std::move(errorMessage)};
+    }
+
+#if defined(_WIN32)
+    std::error_code error;
+    const std::filesystem::path absolute = std::filesystem::absolute(target, error);
+    if (error) {
+        return {DeleteStatus::Error, i18n::format("delete.path_resolve", {{"error", error.message()}})};
+    }
+    const std::wstring wide = absolute.lexically_normal().wstring();
+
+    bool shouldUninitialize = false;
+    if (!ensureComInitialized(shouldUninitialize)) {
+        return {DeleteStatus::Error, i18n::tr("reveal.com_unavailable")};
+    }
+
+    // One PIDL is enough for both cases: a file opens its parent folder with
+    // the file selected, a folder opens in place.
+    PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(wide.c_str());
+    HRESULT result = E_FAIL;
+    if (pidl != nullptr) {
+        result = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+        ILFree(pidl);
+    }
+    if (shouldUninitialize) {
+        CoUninitialize();
+    }
+    if (FAILED(result)) {
+        return {DeleteStatus::Error, i18n::tr("reveal.failed")};
+    }
+    return {DeleteStatus::Success, {}};
+#else
+    return {DeleteStatus::Error, i18n::tr("reveal.unsupported")};
 #endif
 }
 

@@ -37,6 +37,10 @@ inline components::input_detail::LineDecorationSnapshot decorationsForEditor(
     const AppState& state, const std::string& text, int cursor,
     const components::input_detail::DecoratorEditInfo& editInfo) {
     static const auto empty = std::make_shared<const components::input_detail::LineDecorationTable>();
+    // 大文档降级：超过阈值只做纯文本排版，不再生成语法高亮 / Live Preview 装饰。
+    // 整篇装饰是打开大文件时最大的单项开销（4.4 MB JSON 约 360 ms、4.2 MB Markdown
+    // 约 265 ms），而且与"能不能读写"无关；装饰只影响呈现，停掉它不改变正文与几何映射。
+    if (text.size() >= kLargeDocumentBytes) return empty;
     if (!state.markdownCapable()) {
         if (state.sourceView()) return source::snapshot(text, state.language(), editorColors(state.theme), themeRevision()*2 + (state.theme==ThemeMode::Light?1:0), editInfo);
         return empty;
@@ -136,6 +140,12 @@ inline void editorView(eui::Ui& ui, AppState& state, const UiMetrics& metrics, f
     // ── 折叠命令（S3f 批次 C）──────────────────────────────────────────────
     // applyEditorCommand（app_state，看不见 lp_plan）对这两个命令直通放行，compose
     // 走到这里才执行 —— 此时 plan 缓存可用，且在 input build() 之前，同一帧就能生效。
+    if ((state.pendingEditorCommand == EditorCommand::ToggleFold ||
+         state.pendingEditorCommand == EditorCommand::UnfoldAt) && state.largeDocument()) {
+        // 大文档降级不生成 lp 计划，折叠没有可作用的对象：直接丢弃，避免为一次
+        // 快捷键按整篇解析（4 MB Markdown 约 140 ms）。
+        state.pendingEditorCommand = EditorCommand::None;
+    }
     if (state.pendingEditorCommand == EditorCommand::ToggleFold ||
         state.pendingEditorCommand == EditorCommand::UnfoldAt) {
         const EditorCommand foldCommand = state.pendingEditorCommand;
@@ -179,8 +189,14 @@ inline void editorView(eui::Ui& ui, AppState& state, const UiMetrics& metrics, f
     }
 
     if (state.mindmapPreview.open && state.mindmapPreview.inlineMode) {
-        lp::cachedPlan(state.doc.text);
-        mindmap_inline::prepareInlineMindmap(ui, state, width);
+        if (state.largeDocument()) {
+            // Degraded documents have no plan; close instead of parsing the
+            // whole body to keep an inline preview alive.
+            state.mindmapPreview.close();
+        } else {
+            lp::cachedPlan(state.doc.text);
+            mindmap_inline::prepareInlineMindmap(ui, state, width);
+        }
     }
     const auto statsBefore = InputModel::debugLayoutStats();
     auto editorInput = components::input(ui, editorInputId(state));
@@ -261,6 +277,8 @@ inline void editorView(eui::Ui& ui, AppState& state, const UiMetrics& metrics, f
         //   onGlyph  → 任务复选框翻转（决策⑤）。
         // 事件阶段只做只读判定 + 排队/置状态，真正改文档与重画都在之后的 compose。
         .onPointerHit([&state](const InputModel::PointerHit& hit) {
+            // 大文档降级后没有图元/链接/折叠装饰，命中处理（以及它需要的 plan）整体跳过。
+            if (state.largeDocument()) return;
             const LpPlan& plan = lp::cachedPlan(state.doc.text);
             if (hit.onImage) {
                 // 组件在 onImage 上不移光标，byteIndex 是洞边界的最近停靠点（行首/行尾），

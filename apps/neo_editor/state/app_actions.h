@@ -59,6 +59,11 @@ bool mergeRelatedVaultRoots(AppState& state);
 
 void newDocument(AppState& state);
 bool loadDocument(AppState& state, const std::string& path);
+// 把一次已完成的读取采纳成文档页（建页/复用干净空页、跟随文档库、落最近文件）。
+// 同步读取与后台读取共用这一份；失败只弹提示并返回 false。
+bool adoptLoadedDocument(AppState& state, const std::string& path, filesafety::Loaded loaded);
+// 后台读取完成后的每帧采纳点（compose 开头调用）：模态事务期间只持有结果。
+void tickPendingOpenDocument(AppState& state);
 // Images share ordinary tab identity/navigation; bytes stay out of the text model.
 bool openImagePreview(AppState& state, const std::string& path);
 inline void closeImagePreview(AppState& state) {
@@ -150,6 +155,10 @@ void beginVaultRename(AppState& state, const std::string& relative, bool isDirec
 void cancelVaultPrompt(AppState& state);
 bool confirmVaultRename(AppState& state, bool useSuggestedName = false);
 void vaultDeleteEntry(AppState& state, const std::string& relative, bool isDir);
+// 右键菜单的只读动作："在资源管理器中显示"与"复制文件路径"。两者都不改文档库，
+// 目标校验复用删除路径的那套包含性检查。
+void vaultRevealEntry(AppState& state, const std::string& relative);
+void vaultCopyPath(AppState& state, const std::string& relative);
 
 // 链接跳转（Live Preview 单击 / 右键菜单"打开链接"）：http(s)/mailto 交给系统，
 // 其余按本地路径解析 —— 文档目录 → 文档库根，没有扩展名先补 .md 再试。

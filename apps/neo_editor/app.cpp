@@ -560,7 +560,7 @@ void refreshOutlineFromEditor(neo::AppState& state) {
     if (!state.markdownOutlineOpen || state.compactWindow || neo::markdownImmersive(state)) {
         return;
     }
-    if (!state.markdownCapable()) {
+    if (!state.markdownCapable() || state.largeDocument()) {
         if (!state.outline.empty()) {
             state.outline.clear();
             app::requestUpdate();
@@ -574,6 +574,14 @@ void refreshOutlineFromEditor(neo::AppState& state) {
 }
 
 void applyOutlineJump(eui::Ui& ui, neo::AppState& state) {
+    if (state.largeDocument()) {
+        // Degraded documents have no outline or plan; drop any jump queued
+        // before the text crossed the threshold instead of resolving stale bytes.
+        state.pendingOutlineJumpByte = -1;
+        state.pendingLinkJumpRevision = static_cast<unsigned long long>(-1);
+        neo::cancelPendingLinkAnchor(state);
+        return;
+    }
     const int requestedByte = neo::takePendingOutlineJump(state);
     if (requestedByte < 0) return;
     using InputModel = components::input_detail::InputModel;
@@ -616,6 +624,8 @@ void compose(eui::Ui& ui, const eui::Screen& screen) {
                      [] { app::requestUpdate(); });
     if (appearance.consumeChange()) neo::refreshSystemTheme(state);
     if (std::exchange(state.associationRefreshPending, false)) neo::refreshFileAssocState(state);
+    // 大文件后台读取的采纳点：读取在主线程之外完成，这里只在没有模态事务时换页。
+    neo::tickPendingOpenDocument(state);
     const neo::EditorColors& colors = neo::editorColors();
     const neo::UiMetrics metrics = neo::uiMetrics(state);
     if (state.sessionClosePending) {
@@ -839,10 +849,17 @@ void compose(eui::Ui& ui, const eui::Screen& screen) {
                                 // 重建，openMindmapModel 的"计划就绪"守卫才真实。
                                 if (state.mindmapPreviewPending) {
                                     state.mindmapPreviewPending = false;
-                                    const auto& input = ui.state<components::input_detail::InputModel::InputState>(neo::editorInputId(state));
-                                    const auto target = neo::mindmap::selectTarget(state.doc.text, neo::lp::planCache().plan, input.cursor);
-                                    const auto reason = target ? neo::mindmap_inline::openInlineMindmap(ui, state, target.blockBeg) : target.rejectReason;
-                                    if (reason != neo::mindmap::RejectReason::None) neo::showToast(state, neo::i18n::tr("mindmap.title"), neo::i18n::tr(neo::mindmapRejectMessage(reason)));
+                                    if (state.largeDocument()) {
+                                        // Do not parse a multi-megabyte plan just to
+                                        // discover that the document is degraded.
+                                        neo::showToast(state, neo::i18n::tr("mindmap.title"),
+                                                       neo::i18n::tr("mindmap.large_document"));
+                                    } else {
+                                        const auto& input = ui.state<components::input_detail::InputModel::InputState>(neo::editorInputId(state));
+                                        const auto target = neo::mindmap::selectTarget(state.doc.text, neo::lp::planCache().plan, input.cursor);
+                                        const auto reason = target ? neo::mindmap_inline::openInlineMindmap(ui, state, target.blockBeg) : target.rejectReason;
+                                        if (reason != neo::mindmap::RejectReason::None) neo::showToast(state, neo::i18n::tr("mindmap.title"), neo::i18n::tr(neo::mindmapRejectMessage(reason)));
+                                    }
                                 }
                             })
                             .build();
