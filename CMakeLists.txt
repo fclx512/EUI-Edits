@@ -1025,6 +1025,10 @@ if(EUI_BUILD_TEST_FIXTURES)
         if(unit_name STREQUAL "file_assoc_registration" OR unit_name STREQUAL "source_decorations" OR unit_name STREQUAL "settings_confirmation" OR unit_name STREQUAL "i18n" OR unit_name STREQUAL "menu_commands" OR unit_name STREQUAL "settings_reveal")
             target_include_directories(${unit_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/apps/neo_editor")
         endif()
+        if(unit_name STREQUAL "single_instance")
+            # 测试直接编入 single_instance.cpp 以覆盖 queue 文件协议；需要 app 侧 include 根。
+            target_include_directories(${unit_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/apps/neo_editor")
+        endif()
         if(unit_name STREQUAL "file_assoc_registration")
             # 测试直编 file_assoc.cpp；其中的写能力登记走 pathFromUtf8，需带上
             # text_file.cpp（其 save 又依赖 atomic_write.cpp）。

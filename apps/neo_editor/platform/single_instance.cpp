@@ -1,9 +1,14 @@
 #include "platform/single_instance.h"
 
+#include <algorithm>
+#include <cstdio>
+#include <cwchar>
+#include <filesystem>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #if !defined(WIN32_LEAN_AND_MEAN)
@@ -14,8 +19,6 @@
 #endif
 #include <windows.h>
 
-#include "model/text_file.h"
-
 namespace neo::platform {
 namespace {
 
@@ -23,22 +26,25 @@ namespace {
 constexpr wchar_t kMutexName[] = L"Local\\EUI-Edits.SingleInstance";
 constexpr wchar_t kEventName[] = L"Local\\EUI-Edits.OpenRequest";
 constexpr wchar_t kForwardFileName[] = L"EUI-Edits.next-open";
+constexpr wchar_t kQueuePrefix[] = L"EUI-Edits.next-open.";
+constexpr wchar_t kQueueSuffix[] = L".req";
 // 路径文件的合理上限：命令行路径再长也到不了 4KiB（Windows 路径上限 32767，
 // 但正常双击/关联启动远小于此），超长当坏请求丢弃，防止被塞大文件撑爆内存。
 constexpr std::size_t kMaxForwardBytes = 4096;
+constexpr std::size_t kMaxForwardFiles = 128;
 
 HANDLE g_mutex = nullptr;   // 拥有者持有，不 Release，随进程退出回收
 HANDLE g_event = nullptr;   // 主实例侧监听目标
 std::function<void()> g_onWake;
 
-std::filesystem::path forwardFilePath() {
+std::filesystem::path forwardDirectory() {
     std::wstring dir(MAX_PATH + 1, L'\0');
     const DWORD len = GetTempPathW(static_cast<DWORD>(dir.size()), dir.data());
     if (len == 0 || len >= dir.size()) {
         return {};
     }
     dir.resize(len);
-    return std::filesystem::path(dir) / kForwardFileName;
+    return std::filesystem::path(dir);
 }
 
 // 找已有实例的主窗口：按"可见的顶层窗口属于同映像名的进程"匹配，
@@ -114,8 +120,7 @@ void activateExistingWindow() {
     }
 }
 
-bool writeForwardFile(const std::string& utf8Path) {
-    const std::filesystem::path target = forwardFilePath();
+bool writeForwardFile(const std::filesystem::path& target, const std::string& utf8Path) {
     if (target.empty()) {
         return false;
     }
@@ -142,9 +147,95 @@ bool writeForwardFile(const std::string& utf8Path) {
     return true;
 }
 
+std::wstring queueFileName(std::size_t index) {
+    std::wstring sequence = std::to_wstring(index);
+    if (sequence.size() < 6) {
+        sequence.insert(0, 6 - sequence.size(), L'0');
+    }
+    return std::wstring(kQueuePrefix) + std::to_wstring(GetCurrentProcessId()) + L"." +
+           sequence + kQueueSuffix;
+}
+
+bool hasQueueSuffix(const std::wstring& name) {
+    const std::size_t suffix = std::wcslen(kQueueSuffix);
+    return name.size() >= suffix &&
+           name.compare(name.size() - suffix, suffix, kQueueSuffix) == 0;
+}
+
+std::vector<std::filesystem::path> queueRequestFiles(const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> result;
+    if (directory.empty()) {
+        return result;
+    }
+    const std::wstring pattern = (directory / (L"EUI-Edits.next-open.*.req")).wstring();
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        return result;
+    }
+    do {
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            continue;
+        }
+        const std::wstring name(data.cFileName);
+        if (name.rfind(kQueuePrefix, 0) == 0 && hasQueueSuffix(name)) {
+            result.push_back(directory / name);
+            if (result.size() >= kMaxForwardFiles) {
+                break;
+            }
+        }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+        return left.filename().wstring() < right.filename().wstring();
+    });
+    return result;
+}
+
+std::string readForwardFile(const std::filesystem::path& path) {
+    std::error_code error;
+    if (path.empty() || !std::filesystem::is_regular_file(path, error) || error) {
+        return {};
+    }
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    char buffer[kMaxForwardBytes];
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, buffer, sizeof(buffer), &read, nullptr);
+    CloseHandle(file);
+    std::filesystem::remove(path, error);
+    if (!ok || read == 0 || read >= sizeof(buffer)) {
+        return {};
+    }
+    // 拒绝夹带换行/NUL 的坏请求；每个请求文件只放一行路径。
+    std::string result(buffer, read);
+    while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
+        result.pop_back();
+    }
+    if (result.find('\0') != std::string::npos) {
+        return {};
+    }
+    return result;
+}
+
+void removeForwardRequests() {
+    const auto directory = forwardDirectory();
+    if (directory.empty()) {
+        return;
+    }
+    std::error_code ignored;
+    std::filesystem::remove(directory / kForwardFileName, ignored);
+    for (const auto& path : queueRequestFiles(directory)) {
+        std::filesystem::remove(path, ignored);
+    }
+}
+
 } // namespace
 
-bool singleInstanceAcquire(std::function<void()> onWake, const std::string& forwardPath) {
+bool singleInstanceAcquire(std::function<void()> onWake, const std::vector<std::string>& forwardPaths) {
     SetLastError(ERROR_SUCCESS);
     g_mutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (g_mutex == nullptr) {
@@ -154,7 +245,15 @@ bool singleInstanceAcquire(std::function<void()> onWake, const std::string& forw
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         // 已有实例：转发命令行文档并让调用方退出。写文件失败（目录不可写等）
         // 也照样 SetEvent + 置前——"唤醒已有实例"的语义不受影响。
-        writeForwardFile(forwardPath);
+        const auto directory = forwardDirectory();
+        if (forwardPaths.empty()) {
+            writeForwardFile(directory.empty() ? std::filesystem::path{} : directory / kForwardFileName, {});
+        } else if (!directory.empty()) {
+            // 每个路径写入独立的队列文件，多个进程/多个文件同时转发时互不覆盖。
+            for (std::size_t index = 0; index < forwardPaths.size() && index < kMaxForwardFiles; ++index) {
+                writeForwardFile(directory / queueFileName(index), forwardPaths[index]);
+            }
+        }
         HANDLE event = CreateEventW(nullptr, FALSE, FALSE, kEventName);
         if (event != nullptr) {
             SetEvent(event);
@@ -166,7 +265,7 @@ bool singleInstanceAcquire(std::function<void()> onWake, const std::string& forw
         return false;
     }
 
-    // 主实例：记下回调、开监听线程（等 SetEvent → 唤醒 UI → compose tick 消费文件）。
+    // 主实例：记下回调、开监听线程（等 SetEvent → 唤醒 UI → compose tick 消费请求）。
     g_onWake = std::move(onWake);
     g_event = CreateEventW(nullptr, FALSE, FALSE, kEventName);
     if (g_event == nullptr) {
@@ -187,34 +286,21 @@ bool singleInstanceAcquire(std::function<void()> onWake, const std::string& forw
     return true;
 }
 
-std::string takeSingleInstanceOpenPath() {
-    std::error_code error;
-    const std::filesystem::path path = forwardFilePath();
-    if (path.empty() || !std::filesystem::is_regular_file(path, error) || error) {
-        return {};
+std::vector<std::string> takeSingleInstanceOpenPaths() {
+    std::vector<std::string> paths;
+    const auto directory = forwardDirectory();
+    if (directory.empty()) {
+        return paths;
     }
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return {};
+    if (const auto legacy = readForwardFile(directory / kForwardFileName); !legacy.empty()) {
+        paths.push_back(legacy);
     }
-    char buffer[kMaxForwardBytes];
-    DWORD read = 0;
-    const BOOL ok = ReadFile(file, buffer, sizeof(buffer), &read, nullptr);
-    CloseHandle(file);
-    std::filesystem::remove(path, error);
-    if (!ok || read == 0 || read >= sizeof(buffer)) {
-        return {};
+    for (const auto& path : queueRequestFiles(directory)) {
+        if (const auto forwarded = readForwardFile(path); !forwarded.empty()) {
+            paths.push_back(forwarded);
+        }
     }
-    // 拒绝夹带换行/NUL 的坏请求；转发内容就一行路径。
-    std::string result(buffer, read);
-    while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
-        result.pop_back();
-    }
-    if (result.find('\0') != std::string::npos) {
-        return {};
-    }
-    return result;
+    return paths;
 }
 
 void singleInstanceShutdown() {
@@ -226,9 +312,7 @@ void singleInstanceShutdown() {
     if (g_mutex != nullptr) {
         // An explicit close ends this instance's deferred requests. A stale
         // request must not override a different file on a later fresh launch.
-        std::error_code ignored;
-        const auto request = forwardFilePath();
-        if (!request.empty()) std::filesystem::remove(request, ignored);
+        removeForwardRequests();
         CloseHandle(g_mutex);
         g_mutex = nullptr;
     }
@@ -240,12 +324,12 @@ void singleInstanceShutdown() {
 
 namespace neo::platform {
 
-bool singleInstanceAcquire(std::function<void()> onWake) {
+bool singleInstanceAcquire(std::function<void()> onWake, const std::vector<std::string>&) {
     (void)onWake;
     return true;
 }
 
-std::string takeSingleInstanceOpenPath() {
+std::vector<std::string> takeSingleInstanceOpenPaths() {
     return {};
 }
 

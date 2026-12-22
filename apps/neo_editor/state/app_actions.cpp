@@ -369,7 +369,7 @@ void retryUnavailableDocument(AppState& state) {    if (!state.unavailable || do
     persistDocumentSession(state); app::requestUpdate();
 }
 
-void restoreStartupDocument(AppState& state, const std::string& commandLinePath) {
+void restoreStartupDocuments(AppState& state, const std::vector<std::string>& commandLinePaths) {
     std::vector<sessionstorage::ReadRecord> records;
     std::uint64_t active = 0;
     const bool storageAvailable = !settings::configDirectory().empty();
@@ -382,8 +382,11 @@ void restoreStartupDocument(AppState& state, const std::string& commandLinePath)
     // An explicitly requested clean file may retain its old ordering beside
     // recovered drafts; every other clean record is ignored, including v1 data.
     records.erase(std::remove_if(records.begin(), records.end(), [&](const auto& record) {
-        return !record.dirty && (commandLinePath.empty() || record.path.empty() ||
-                                !sameDocumentFile(record.path, commandLinePath));
+        if (record.dirty) return false;
+        if (commandLinePaths.empty() || record.path.empty()) return true;
+        return std::none_of(commandLinePaths.begin(), commandLinePaths.end(), [&](const auto& requested) {
+            return sameDocumentFile(record.path, requested);
+        });
     }), records.end());
     if (!records.empty()) {
         state.tabOrder.clear(); state.inactiveTabs.clear();
@@ -451,11 +454,15 @@ void restoreStartupDocument(AppState& state, const std::string& commandLinePath)
             persistDocumentSession(state);
         }
     }
-    if (!commandLinePath.empty()) {
-        requestOpenPath(state, commandLinePath);
-    }
+    queueOpenPaths(state, commandLinePaths);
     // 初始化/恢复：建立展示分组（首帧绘制即可显示正确库色）。
     refreshTabPresentation(state);
+}
+
+void restoreStartupDocument(AppState& state, const std::string& commandLinePath) {
+    std::vector<std::string> paths;
+    if (!commandLinePath.empty()) paths.push_back(commandLinePath);
+    restoreStartupDocuments(state, paths);
 }
 
 void openFileFromDialog(AppState& state) {
@@ -1220,6 +1227,29 @@ void navigateToVaultPath(AppState& state, std::string text) {
         requestOpenPath(state, textfile::pathToUtf8(target));
     }
     app::requestUpdate();
+}
+
+void queueOpenPaths(AppState& state, const std::vector<std::string>& paths) {
+    for (const auto& path : paths) {
+        if (path.empty()) continue;
+        if (std::find(state.queuedOpenPaths.begin(), state.queuedOpenPaths.end(), path) == state.queuedOpenPaths.end()) {
+            state.queuedOpenPaths.push_back(path);
+        }
+    }
+    tickQueuedOpenPaths(state);
+}
+
+void tickQueuedOpenPaths(AppState& state) {
+    while (!state.queuedOpenPaths.empty()) {
+        // 模态事务、退出清理和进行中的后台打开期间保留磁盘/内存队列，不抢占或覆盖。
+        if (documentModalOpen(state) || state.sessionClosePending || !state.openingPath.empty() ||
+            state.pendingLoadedDocument) {
+            return;
+        }
+        const std::string path = std::move(state.queuedOpenPaths.front());
+        state.queuedOpenPaths.erase(state.queuedOpenPaths.begin());
+        if (!path.empty()) requestOpenPath(state, path);
+    }
 }
 
 void requestOpenPath(AppState& state, const std::string& path) {

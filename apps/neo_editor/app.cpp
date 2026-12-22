@@ -40,6 +40,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #if !defined(WIN32_LEAN_AND_MEAN)
@@ -83,23 +84,25 @@ const char* defaultTextFont() {
 #endif
 }
 
-// 命令行里的文档路径（双击 .txt/.md / "打开方式"启动）：取第一个真实存在的文件。
+// 命令行里的文档路径（双击 .txt/.md / "打开方式"启动）：收集全部真实存在的文件。
 // 文件关联注册后 shell 会以 `"exe" "文档路径"` 启动进程，这个参数不接的话
-// 双击打开的永远是上次的会话文档——注册功能等于摆设。
-std::string commandLineDocumentPath() {
+// 双击打开的永远是上次的会话文档——注册功能等于摆设。多选/open-with 时多个路径都要保留。
+std::vector<std::string> commandLineDocumentPaths() {
 #if defined(_WIN32)
+    std::vector<std::string> result;
     int argumentCount = 0;
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
     if (arguments == nullptr) {
-        return {};
+        return result;
     }
-    std::string result;
     for (int index = 1; index < argumentCount; ++index) {
         const std::string candidate = neo::textfile::pathToUtf8(arguments[index]);
         std::error_code error;
-        if (std::filesystem::is_regular_file(neo::textfile::pathFromUtf8(candidate), error)) {
-            result = candidate;
-            break;
+        if (!std::filesystem::is_regular_file(neo::textfile::pathFromUtf8(candidate), error) || error) {
+            continue;
+        }
+        if (std::find(result.begin(), result.end(), candidate) == result.end()) {
+            result.push_back(candidate);
         }
     }
     LocalFree(arguments);
@@ -192,9 +195,9 @@ void restoreSession(neo::AppState& state) {
     // 读配置的，所以这里已经带 DPI 感知；否则拿到的永远是 100%，窗口会偏小。
     state.systemScale = neo::dialogs::systemScale();
 
-    // Crash recovery stays a dirty draft; an explicit startup file must pass
+    // Crash recovery stays a dirty draft; explicit startup files must pass
     // the same save/discard/cancel gate before replacing it.
-    neo::restoreStartupDocument(state, commandLineDocumentPath());
+    neo::restoreStartupDocuments(state, commandLineDocumentPaths());
 
     if (state.vaultRoot.empty() && !state.path.empty()) {
         state.vaultRoot = neo::textfile::parentPath(state.path);
@@ -417,7 +420,7 @@ const bool g_singleInstanceWired = [] {
             }
         }
         return neo::platform::singleInstanceAcquire(
-            [] { requestUpdate(); }, commandLineDocumentPath());
+            [] { requestUpdate(); }, commandLineDocumentPaths());
     });
     return true;
 }();
@@ -626,6 +629,7 @@ void compose(eui::Ui& ui, const eui::Screen& screen) {
     if (std::exchange(state.associationRefreshPending, false)) neo::refreshFileAssocState(state);
     // 大文件后台读取的采纳点：读取在主线程之外完成，这里只在没有模态事务时换页。
     neo::tickPendingOpenDocument(state);
+    neo::tickQueuedOpenPaths(state);
     const neo::EditorColors& colors = neo::editorColors();
     const neo::UiMetrics metrics = neo::uiMetrics(state);
     if (state.sessionClosePending) {
@@ -678,12 +682,12 @@ void compose(eui::Ui& ui, const eui::Screen& screen) {
     // Leave a forwarded request on disk until the current modal transaction
     // ends; consuming it now could replace the user's pending close/open choice.
     if (!neo::documentModalOpen(state) && !neo::themeWorkbenchOpen()) {
-        const std::string forwardedPath = neo::platform::takeSingleInstanceOpenPath();
-        if (!forwardedPath.empty()) {
-            // 转发打开 = 用户明确要这篇文档：设置页开着也让位回到编辑区
+        const auto forwardedPaths = neo::platform::takeSingleInstanceOpenPaths();
+        if (!forwardedPaths.empty()) {
+            // 转发打开 = 用户明确要这些文档：设置页开着也让位回到编辑区
             // （拖拽进设置页仍走上面的拒绝+提示，行为不同是有意的）。
             if (state.settingsOpen) { neo::popup_presentation::setSettingsOpen(state, false); app::requestUpdate(); }
-            neo::requestOpenPath(state, forwardedPath);
+            neo::queueOpenPaths(state, forwardedPaths);
         }
     }
 

@@ -71,8 +71,13 @@ inline void closeImagePreview(AppState& state) {
 }
 
 void retryUnavailableDocument(AppState& state);
-// Startup preserves a crash recovery draft before honoring an explicit file.
+// Startup preserves a crash recovery draft before honoring explicit files.
 void restoreStartupDocument(AppState& state, const std::string& commandLinePath);
+void restoreStartupDocuments(AppState& state, const std::vector<std::string>& commandLinePaths);
+// Queue explicit open requests and advance them whenever no modal/background open
+// is active; the queue preserves order across multiple files and repeated forwards.
+void queueOpenPaths(AppState& state, const std::vector<std::string>& paths);
+void tickQueuedOpenPaths(AppState& state);
 void openFileFromDialog(AppState& state);
 void openRecentFile(AppState& state, std::size_t index);
 

@@ -6,7 +6,7 @@ A lightweight replacement for Windows Notepad. One native EXE, no installation, 
 
 Compared with Notepad, it adds a sidebar library, basic syntax coloring, and crash recovery, and it improves the multi-tab experience. Native code keeps the footprint light: C++ / Win32 / Direct2D, no WebView, no plugin ecosystem, and no plans for a knowledge base or IDE.
 
-[Download latest](https://github.com/fclx512/EUI-Edits/releases) · [Release notes](apps/neo_editor/RELEASE-NOTES.md) · Current source version 0.3.0
+[Download latest](https://github.com/fclx512/EUI-Edits/releases) · [Release notes](apps/neo_editor/RELEASE-NOTES.md) · Current source version 0.3.1
 
 ## Interface preview
 
@@ -29,7 +29,7 @@ Application icon and document icons for Markdown, text, code, data, and other fi
 ## Main features
 
 - **Live Markdown rendering**: Headings, lists, blockquotes, code blocks, tables, tasks, and local images appear directly in the document; the current line shows its source.
-- **Everyday text editing**: Multiple tabs, a sidebar library, find and replace (optionally scoped to a selection), line numbers, word wrap, and basic syntax coloring; images open in separate read-only tabs.
+- **Everyday text editing**: Multiple tabs, a sidebar library, find and replace (optionally scoped to a selection), line numbers, word wrap, and basic syntax coloring; images open in separate read-only tabs; multiple files opened from the command line or file associations are queued in order.
 - **Writing aids**: Outline, folding, typewriter/focus modes, and wiki links with cross-file heading navigation.
 - **Touch screen**: One-finger drag scrolls the document with inertia, double-tap selects a word, and press-and-hold drags a selection or opens the context menu on release; two-finger gestures are not included.
 - **Reliable saving**: Preserves encoding, BOM, and line endings; checks for external changes; restores unsaved work as separate drafts after an abnormal exit.

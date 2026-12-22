@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw 'EUI-Edits translation checks failed.' }
 $targets = @('file_safety', 'document_tabs', 'session_storage', 'text_file_encoding', 'settings_atomic', 'settings_confirmation', 'settings_reveal', 'reveal_state', 'settings_reveal_benchmark', 'hover_transition_benchmark', 'decoration_cadence', 'reveal_d2d_benchmark',
     'vault_watcher', 'save_dialog_protocol', 'font_safety', 'heading_anchor', 'find_search', 'find_actions',
     'i18n', 'menu_commands', 'menu_motion', 'menu_style_benchmark', 'settings_transition', 'control_text_alignment', 'transition_cadence_benchmark', 'file_assoc_registration', 'context_menu', 'frozen_backdrop', 'frozen_menu_benchmark', 'frozen_runtime_benchmark', 'editor_context_menu_lp', 'link_editor_focus', 'toast_layout',
-    'input_scrollbar', 'pointer_input', 'touch_input', 'vault_delete_state', 'file_operations', 'vault_rename',
+    'input_scrollbar', 'pointer_input', 'touch_input', 'single_instance', 'vault_delete_state', 'file_operations', 'vault_rename',
     'portable_resource_paths', 'theme_loader', 'theme_workbench', 'theme_workbench_ui', 'input_selection_color', 'image_viewport', 'mindmap_plan', 'mindmap_layout', 'mindmap_preview_state', 'mindmap_preview_ui', 'mindmap_inline_ui', 'mindmap_manual_sample', 'input_line_overlay', 'ime_rect', 'ime_frame_refresh', 'dsl_main_handle', 'win32_input',
     'text_metrics_cache', 'text_metrics_cursor', 'text_glyph_advance_cache', 'text_glyph_cache_budget', 'text_font_resolution_scope', 'text_atlas_growth', 'text_atlas_overflow', 'session_write_scheduler',
     'document_tab_cache', 'input_viewport_metrics', 'file_check_scheduler', 'vault_scan_scheduler',

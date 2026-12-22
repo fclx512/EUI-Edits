@@ -468,6 +468,9 @@ struct AppState : DocumentSession {
     std::uint64_t openingRequest = 0;
     std::unique_ptr<filesafety::Loaded> pendingLoadedDocument;
     std::string pendingLoadedPath;
+    // 多文件打开队列：命令行一次请求多个文件、或单实例连续转发多个文件时，
+    // 在后台读取/模态事务结束后按顺序逐个调用 requestOpenPath，避免后一次覆盖前一次。
+    std::vector<std::string> queuedOpenPaths;
 
 
 

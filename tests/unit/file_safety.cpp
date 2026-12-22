@@ -420,6 +420,38 @@ int main() {
     neo::restoreStartupDocument(startup, {});
     check(startup.path.empty() && startup.doc.text.empty() && !startup.dirty(),
           "plain startup ignores stale last_file and starts blank");
+    // Multiple explicit startup paths and forwarded paths open in order without
+    // being dropped by modal or background-open gates.
+    {
+        neo::AppState multi;
+        const auto first = dir / "multi one.txt";
+        const auto second = dir / "multi two.md";
+        put(first, "first\n");
+        put(second, "second\n");
+        neo::restoreStartupDocuments(multi, {neo::textfile::pathToUtf8(first), neo::textfile::pathToUtf8(second)});
+        bool foundFirst = false, foundSecond = false;
+        for (const auto id : multi.tabOrder) {
+            const auto* document = neo::documentTab(multi, id);
+            if (document && document->path == neo::textfile::pathToUtf8(first)) foundFirst = true;
+            if (document && document->path == neo::textfile::pathToUtf8(second)) foundSecond = true;
+        }
+        check(foundFirst && foundSecond && multi.queuedOpenPaths.empty(),
+              "multiple startup paths open as distinct tabs");
+        neo::AppState queued;
+        queued.queuedOpenPaths = {neo::textfile::pathToUtf8(first), neo::textfile::pathToUtf8(second)};
+        queued.openingPath = "busy";
+        neo::tickQueuedOpenPaths(queued);
+        check(queued.queuedOpenPaths.size() == 2 && queued.tabOrder.size() == 1,
+              "queued opens wait while a background read is active");
+        queued.openingPath.clear();
+        queued.pending = neo::PendingAction::OpenFile;
+        neo::tickQueuedOpenPaths(queued);
+        check(queued.queuedOpenPaths.size() == 2, "queued opens wait for modal transactions");
+        queued.pending = neo::PendingAction::None;
+        neo::tickQueuedOpenPaths(queued);
+        check(queued.queuedOpenPaths.empty() && queued.tabOrder.size() == 2,
+              "queued opens resume in order after the gates clear");
+    }
     // Background reads finish off the frame loop; adoption must wait for modal
     // transactions so a pending dialog is never replaced by a new page.
     {

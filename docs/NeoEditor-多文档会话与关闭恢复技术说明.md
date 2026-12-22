@@ -24,6 +24,8 @@
 
 结果由每帧 compose 开头调用的 `tickPendingOpenDocument` 采纳：保存冲突、关闭确认、文档库输入框等模态事务进行期间只持有结果，不抢占对话框；事务结束后才建页或复用初始空白页。采纳前再次按路径去重，避免等待窗口内从其他入口打开同一文件后出现第二页。读取失败只提示并保持当前页。命令行启动目标也走同一入口，因此大文件的库根在采纳时由 `followDocumentDirectory` 建立。
 
+启动参数可包含多个文件；二次启动的单实例请求按路径分别写入独立的临时请求文件（兼容旧版单路径文件），主实例一次取回后进入有序打开队列。队列在模态事务或已有后台读取完成采纳前保持等待，随后逐个调用同一打开入口，因此多选文件或连续快速打开不会被后一个请求覆盖。实现见 `apps/neo_editor/platform/single_instance.h` 与 `apps/neo_editor/state/app_actions.cpp`；协议、顺序与门控回归见 `tests/unit/single_instance.cpp` 与 `tests/unit/file_safety.cpp`。
+
 ## 保存、会话持久化与恢复
 
 `session/manifest.json` 当前写入 v2，并只读兼容 v1。v2 按正文内容寻址 body 文件：manifest 保存 `contentId` 对应的受管文件名和字节数，恢复读取时会核对 UTF-8、字节数及正文内容标识。writer 复用已存在 body 时只核对文件长度，不保证每轮发现同长度外部改写；这类改写会在实际恢复读取时由 `contentId` 校验发现。新 body 使用 create-only 发布；仅当并发创建导致发布失败时，才读取字节以判断竞争者写入的内容能否复用，不覆盖不同内容。写入先原子提交正文，再原子提交 manifest，manifest 成功后才清理未被引用的受管正文。v1 在下一次成功写入时迁移到 v2。空草稿也使用合法的空正文文件。
