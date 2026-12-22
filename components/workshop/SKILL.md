@@ -25,10 +25,7 @@ Workshop components are creative, brand-like, or effect-heavy components. They s
 2. Translate CSS layers into DSL layers:
    - `background`, `border-radius`, `box-shadow` -> `ui.rect(...)`
    - text content -> `ui.text(...)`
-   - icons -> `ui.text(...).icon(...)` or existing icon helpers
-   - SVG icons -> use `ui.svg(...)` with inline SVG markup when exact path fidelity matters
    - pseudo-elements such as `::before` / `::after` -> extra rect/text layers with stable ids
-   - CSS transforms -> `.translate(...)`, `.scale(...)`, `.rotate(...)`, `.rotateX(...)`, `.rotateY(...)`, `.perspective(...)`, `visualStateFrom(...)`
 
 3. Translate CSS shadows carefully:
    - one outer `box-shadow` -> `.shadow(...)`
@@ -66,38 +63,7 @@ components::workshop::myComponent(ui, "demo.my_component")
 
 ## Builder Shape
 
-Use a small builder class:
-
-```cpp
-namespace components::workshop {
-
-struct MyComponentStyle {
-    core::Color surface;
-    core::Color text;
-};
-
-class MyComponentBuilder {
-public:
-    MyComponentBuilder(core::dsl::Ui& ui, std::string id)
-        : ui_(ui), id_(std::move(id)) {}
-
-    MyComponentBuilder& size(float width, float height);
-    MyComponentBuilder& theme(const theme::ThemeColorTokens& tokens);
-    MyComponentBuilder& style(const MyComponentStyle& style);
-    MyComponentBuilder& transition(const core::Transition& transition);
-    void build();
-
-private:
-    core::dsl::Ui& ui_;
-    std::string id_;
-};
-
-inline MyComponentBuilder myComponent(core::dsl::Ui& ui, const std::string& id) {
-    return MyComponentBuilder(ui, id);
-}
-
-} // namespace components::workshop
-```
+Follow the builder pattern in the existing workshop headers (for example `components/workshop/neumorphic_button.h` and `components/workshop/tilt_card.h`): an inline `style(tokens)` helper plus a builder constructed with `(core::dsl::Ui&, std::string id)`, chainable setters, and `build()`.
 
 ## Interaction Rules
 

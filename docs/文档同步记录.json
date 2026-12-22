@@ -80,7 +80,7 @@
     "scripts/package-neoeditor.ps1": "df0dfd5b5cad54373c08bd142283e7ec4ab3aac263a04c80f05ad5779bdc4759"
   },
   "documents": {
-    "docs/开发流程与交接规范.md": "同步 DOC008-DOC010 规则说明：文档路径、PowerShell 参数与 NEO_* 环境变量引用由检查器核对；勘正失效源码路径与外部测试台文档措辞。",
+    "docs/开发流程与交接规范.md": "同步检查器规则入口：参数与规则编号以 check-docs.py --help 为准，移除重复规则表；新增 DOC008-DOC010 的路径、PowerShell 参数与 NEO_* 环境变量检查由检查器和定向回归执行。",
     "docs/NeoEditor-发布构建说明-2026-10-02.md": "无需更新：构建、检查与打包命令和参数未变；新增文档规则由 check-docs.py 自动执行。",
     "docs/发版流程.md": "无需更新：候选准备、发布顺序与脚本参数未变；统一入口仍执行文档检查器。",
     "README.md": "版本摘要改为 0.3.0；Markdown 支持改为表格；资源占用改用 2026-12-09 当前源码实测值。",
