@@ -1,7 +1,8 @@
 """Check maintained docs; --write-index regenerates navigation only.
 
-Uses only Python's standard library. Rule IDs are documented in the development
-guide. Local evidence references are inventoried but need not exist in a clone.
+Uses only Python's standard library. Rule IDs are listed by --help and match
+the development guide. Local evidence references are inventoried but need not
+exist in a clone.
 """
 from __future__ import annotations
 
@@ -30,17 +31,170 @@ SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hxx", ".inc", ".
 ENTRYPOINTS = ("AGENTS.md", "README.md", "README_EN.md",
                "apps/neo_editor/README.md", "apps/neo_editor/RELEASE-NOTES.md",
                "apps/neo_editor/THIRD-PARTY-NOTICES.md")
+AGENT_GUIDES = ("AGENTS.md", "components/workshop/SKILL.md")
 LOCAL_ROOTS = ("local-docs", "out", "参考")
+RULES = {
+    "DOC000": "检查器执行异常或 Git 比较失败",
+    "DOC001": "文档清单格式、完整性、重复项和同步目标",
+    "DOC002": "生成的导航与清单一致",
+    "DOC003": "维护文档和对外入口的相对链接可解析",
+    "DOC004": "对外入口引用随仓库传递的稳定材料",
+    "DOC005": "对外版本简介包含当前产品版本",
+    "DOC006": "改动源码已绑定内容摘要，所有相关文档有核对结论",
+    "DOC007": "改动源码均有文档映射，包括新模块及重命名前后路径",
+    "DOC008": "维护文档内联代码中的仓库文件路径必须存在",
+    "DOC009": "文档中的 PowerShell 脚本和参数引用必须匹配脚本声明",
+    "DOC010": "文档中的 NEO_* 环境变量须由源码或脚本使用，移除说明除外",
+}
 LINK = re.compile(r'!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|(?:\\.|[^()\s]|\([^()\n]*\))+)(?:\s+"[^"]*")?\s*\)')
 REFERENCE = re.compile(r'^ {0,3}\[[^\]\n]+\]:\s*(<[^>\n]+>|\S+)', re.M)
+FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})[^\n]*\n(.*?)^ {0,3}\1[^\n]*$', re.M | re.S)
+INLINE_CODE = re.compile(r'`([^`\n]+)`')
+PATH_SUFFIXES = {".h", ".hpp", ".cpp", ".cc", ".c", ".py", ".ps1", ".md",
+                 ".cmake", ".inc", ".rc", ".yml", ".yaml", ".sh"}
+NON_REPO_PREFIXES = ("local-docs/", "out/", "参考/", "build/", "build-",
+                     "vendor/", "%APPDATA%/", "~/")
+POWERSHELL_SCRIPT = re.compile(r'(?:\./)?(scripts/[A-Za-z0-9_./-]+\.ps1)')
+PS_PARAM_USE = re.compile(r'(?<![\w./-])-([A-Za-z][A-Za-z0-9_]*)')
+PS_COMMON_PARAMS = {
+    "confirm", "debug", "erroraction", "errorvariable", "informationaction",
+    "informationvariable", "outbuffer", "outvariable", "pipelinevariable",
+    "progressaction", "verbose", "warningaction", "warningvariable", "whatif",
+}
+ENV_TOKEN = re.compile(r'\b(NEO_[A-Z0-9_]+)\b')
+REMOVED_CONTEXT = re.compile(r'已移除|不再支持|removed', re.I)
 
 
 def links(text: str) -> list[str]:
     # Examples of Markdown links inside code are not actual links.
-    text = re.sub(r'^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[^\n]*$', '', text, flags=re.M | re.S)
+    text = FENCE.sub('', text)
     text = re.sub(r'(`+)[^\n]*?\1', '', text)
     return [m.group(1).strip('<>') for pattern in (LINK, REFERENCE)
             for m in pattern.finditer(text)]
+
+
+def inline_tokens(text: str) -> list[str]:
+    return INLINE_CODE.findall(FENCE.sub('', text))
+
+
+def check_document_paths(root: Path, documents: list[tuple[str, str]], fail) -> None:
+    for name, text in documents:
+        for token in inline_tokens(text):
+            value = token.strip()
+            if (not value or any(ch in value for ch in " \t<>*?{}\"'=") or
+                    "://" in value or value.endswith("/") or value.startswith(NON_REPO_PREFIXES)):
+                continue
+            value = re.sub(r':\d+(?::\d+)?$', '', value).split("#", 1)[0]
+            if value.startswith("./"):
+                value = value[2:]
+            if "/" not in value or Path(value).suffix.lower() not in PATH_SUFFIXES:
+                continue
+            if ".." in Path(value).parts:
+                fail("DOC008", name, f"仓库路径不应跳出根目录：{token}")
+            elif not (root / value).exists():
+                fail("DOC008", name, f"引用的仓库路径不存在：{value}")
+
+
+def powershell_parameters(path: Path) -> set[str]:
+    text = path.read_text(encoding="utf-8-sig")
+    match = re.search(r'(?im)^\s*param\s*\(', text)
+    if not match:
+        return set()
+    function = re.search(r'(?im)^\s*function\b', text)
+    if function and function.start() < match.start():
+        return set()
+    depth = 1
+    index = match.end()
+    quote = None
+    while index < len(text) and depth:
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = None
+            elif char == '`' and quote == '"':
+                index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        index += 1
+    body = text[match.end():index - 1]
+    return {value.lower() for value in re.findall(r'\$([A-Za-z_][A-Za-z0-9_]*)', body)} - {"true", "false", "null"}
+
+
+def logical_commands(block: str) -> list[str]:
+    commands: list[str] = []
+    buffer: list[str] = []
+    for line in block.splitlines():
+        stripped = line.rstrip()
+        continuation = stripped.endswith("`")
+        buffer.append(stripped[:-1] if continuation else stripped)
+        if not continuation:
+            commands.append(" ".join(buffer))
+            buffer = []
+    if buffer:
+        commands.append(" ".join(buffer))
+    return commands
+
+
+def command_texts(text: str) -> list[str]:
+    commands = [token for token in inline_tokens(text) if ".ps1" in token]
+    for match in FENCE.finditer(text):
+        commands.extend(logical_commands(match.group(2)))
+    return commands
+
+
+def check_document_commands(root: Path, documents: list[tuple[str, str]], fail) -> None:
+    cache: dict[str, set[str] | None] = {}
+    for name, text in documents:
+        for command in command_texts(text):
+            for match in POWERSHELL_SCRIPT.finditer(command):
+                script = match.group(1)
+                path = root / script
+                if script not in cache:
+                    cache[script] = powershell_parameters(path) if path.is_file() else None
+                declared = cache[script]
+                if declared is None:
+                    fail("DOC009", name, f"引用的 PowerShell 脚本不存在：{script}")
+                    continue
+                rest = command[match.end():]
+                for used in PS_PARAM_USE.findall(rest):
+                    key = used.lower()
+                    if key not in declared and key not in PS_COMMON_PARAMS:
+                        fail("DOC009", name, f"{script} 未声明参数 -{used}")
+
+
+def source_env_tokens(root: Path, guides: set[str]) -> set[str]:
+    tokens: set[str] = set()
+    skip = {".git", "build", "out", "local-docs", "参考", "node_modules"}
+    suffixes = SOURCE_SUFFIXES | {".hpp", ".hxx", ".inl", ".cxx"}
+    for directory, dirnames, filenames in os.walk(root):
+        dirnames[:] = [item for item in dirnames if item not in skip and not item.startswith("build-")]
+        for filename in filenames:
+            path = Path(directory) / filename
+            relative = path.relative_to(root).as_posix()
+            if relative in guides:
+                continue
+            if path.suffix.lower() not in suffixes and filename != "CMakeLists.txt":
+                continue
+            try:
+                text = path.read_text(encoding="utf-8-sig", errors="ignore")
+            except OSError:
+                continue
+            tokens.update(ENV_TOKEN.findall(text))
+    return tokens
+
+
+def check_document_env(root: Path, documents: list[tuple[str, str]], fail) -> None:
+    defined = source_env_tokens(root, {name for name, _ in documents})
+    for name, text in documents:
+        for line in text.splitlines():
+            for token in sorted(set(ENV_TOKEN.findall(line))):
+                if (token not in defined and not token.endswith("_") and
+                        not REMOVED_CONTEXT.search(line)):
+                    fail("DOC010", name, f"文档引用的环境变量未在源码或脚本中使用：{token}")
 
 
 def render_index(catalog: dict) -> str:
@@ -159,6 +313,12 @@ def check(root: Path) -> dict:
                 path = root / name
                 if path.is_file() and not re.search(rf'(?<![\d.]){re.escape(version)}(?![\d.])', path.read_text(encoding="utf-8-sig")[:6000]):
                     fail("DOC005", name, f"开篇说明缺少当前源码版本 {version}")
+    guide_names = sorted(actual | {name for name in AGENT_GUIDES if (root / name).is_file()})
+    guides = [(name, (root / name).read_text(encoding="utf-8-sig"))
+              for name in guide_names if (root / name).is_file()]
+    check_document_paths(root, guides, fail)
+    check_document_commands(root, guides, fail)
+    check_document_env(root, guides, fail)
     return {"ok": not issues, "issues": issues, "local_references": local}
 
 
@@ -266,7 +426,10 @@ def impacts(catalog: dict, changed: list[str]) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    rule_help = "检查规则：\n" + "\n".join(f"  {rule}  {text}" for rule, text in RULES.items())
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog=rule_help,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--write-index", action="store_true")
     comparison = parser.add_mutually_exclusive_group()

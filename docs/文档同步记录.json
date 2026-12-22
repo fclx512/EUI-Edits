@@ -2,11 +2,11 @@
   "schema": 1,
   "sources": {
     ".github/workflows/docs.yml": "f9c5bfc4c33aadd8d4ae0ac1a9c82a8a73c45f4f34829e2d29f35fb48d538d25",
-    "scripts/check-docs.py": "8991702edb07a1183018edf56440c1e15cd535c884460d47249dcdfb4e0212d7",
+    "scripts/check-docs.py": "0d01b61e34dcbf058774116b59066a596d2bc03a3b6bcecfab28b7d1e90d8c71",
     "scripts/check-neoeditor.ps1": "f0d018aaeee8d99ef4c69d6df9f3f58d365992eeb496090ab5a605a75f84c581",
     "scripts/prepare-neoeditor-release.ps1": "720dc3f2e8e4ed4a82cdda85474be9c2a71d3dac31a2d786a6c5eaa4a32806c0",
     "scripts/write-handoff-summary.ps1": "31d15a0c912527bf19d3f46a65df9a0f48ac63b751c8efbc6543ba58279cb804",
-    "tests/python/test_check_docs.py": "26e333cb3f3636760a4a0c424409d94f325a0f1a5ad9f5778cd9770b10104400",
+    "tests/python/test_check_docs.py": "d4d4edd6f84341188b3463fb1646ecc751f4cdf60c7179b1cd53609f266bbe8e",
     "tests/tools/test_release_scripts.ps1": "7b333c1b806fc8ca4a5ecd455fb02a3c9c3910ceb66e2e45bdd145cee86f4760",
     "scripts/check-neoeditor-preview.ps1": "d4cfe83f06b0ca3e13c773e7988ec715e180dcc91cecab9daa0c44764fb20664",
     "CMakeLists.txt": "53540d18c68969d4cb35a1dc94a396393ddd9382f56ce9cc7e5f746064415081",
@@ -80,9 +80,9 @@
     "scripts/package-neoeditor.ps1": "df0dfd5b5cad54373c08bd142283e7ec4ab3aac263a04c80f05ad5779bdc4759"
   },
   "documents": {
-    "docs/开发流程与交接规范.md": "可用版本条目改为 SHA256 记录在 result.json，不再单独生成校验文件。",
-    "docs/NeoEditor-发布构建说明-2026-10-02.md": "无需更新：构建、打包命令与参数未变；包输出不再写 .sha256，摘要保留在本地 result.json。",
-    "docs/发版流程.md": "明确 SHA256 只保存在本地验收记录，GitHub 资产页显示摘要；draft 下载只核对 EXE，不再生成或上传 .sha256。",
+    "docs/开发流程与交接规范.md": "同步 DOC008-DOC010 规则说明：文档路径、PowerShell 参数与 NEO_* 环境变量引用由检查器核对；勘正失效源码路径与外部测试台文档措辞。",
+    "docs/NeoEditor-发布构建说明-2026-10-02.md": "无需更新：构建、检查与打包命令和参数未变；新增文档规则由 check-docs.py 自动执行。",
+    "docs/发版流程.md": "无需更新：候选准备、发布顺序与脚本参数未变；统一入口仍执行文档检查器。",
     "README.md": "版本摘要改为 0.3.0；Markdown 支持改为表格；资源占用改用 2026-12-09 当前源码实测值。",
     "README_EN.md": "英文 README 同步 0.3.0 版本、Markdown 支持表格与新的闲置内存实测值。",
     "apps/neo_editor/README.md": "随包说明版本摘要改为 0.3.0，主题改为大文件打开与文档库操作。",
