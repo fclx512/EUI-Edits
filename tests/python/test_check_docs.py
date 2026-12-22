@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("check_docs", ROOT / "scripts/check-docs.py")
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
+
+
+def powershell_string_array(text: str, variable: str) -> set[str]:
+    match = re.search(rf'\${re.escape(variable)}\s*=\s*@\((.*?)\)', text, re.S)
+    return set(re.findall(r"'([^']+)'", match.group(1))) if match else set()
+
+
+def missing_documented_targets(script: str, documented: set[str]) -> set[str]:
+    return documented - powershell_string_array(script, "targets")
 
 
 class DocumentationChecks(unittest.TestCase):
@@ -286,7 +296,93 @@ class DocumentationChecks(unittest.TestCase):
                         self.assertIn("核对", output)
 
 
+    def test_documented_repository_paths_must_exist_with_exemptions(self):
+        self.write("components/input.h", "// exists")
+        self.write("docs/图(1).h", "// special")
+        self.write("docs/contract.md",
+                   "见 `components/input.h` 与 `docs/图(1).h`。\n"
+                   "本地 `local-docs/old.h`、`out/log.h`、`build/tmp.h`、目录 `components/`、"
+                   "glob `components/*.h`、裸名 `app.cpp`、URL `https://example.org/a.h`。\n"
+                   "```text\n`missing/example.h`\n```\n")
+        self.assertTrue(checker.check(self.root)["ok"], checker.check(self.root)["issues"])
+        for text in ("见 `components/missing.h`。", "见 `../outside.h`。"):
+            with self.subTest(text=text):
+                self.write("docs/contract.md", text)
+                self.assertIn("DOC008", self.rules())
+
+    def test_powershell_script_parameters_are_checked_against_declarations(self):
+        self.write("scripts/check-demo.ps1",
+                   "[CmdletBinding()]\nparam(\n"
+                   "    [Parameter(Mandatory = $true)][ValidatePattern('^(a|b)$')][string]$Version,\n"
+                   "    [switch]$PreflightOnly\n)\n")
+        self.write("docs/contract.md",
+                   "```powershell\n"
+                   "pwsh -NoProfile -File ./scripts/check-demo.ps1 `\n"
+                   "  -Version 1.2.3 -preflightonly -Verbose\n"
+                   "```\n"
+                   "另见 `scripts/check-demo.ps1 -Version 1`。\n")
+        self.assertTrue(checker.check(self.root)["ok"], checker.check(self.root)["issues"])
+        self.write("docs/contract.md", "`scripts/check-demo.ps1 -UnknownFlag 1`\n")
+        self.assertIn("DOC009", self.rules())
+        self.write("docs/contract.md", "```powershell\npwsh -File ./scripts/gone.ps1 -Any 1\n```\n")
+        self.assertIn("DOC009", self.rules())
+
+    def test_documented_neo_environment_variables_must_exist_in_source(self):
+        self.write("components/input.h", 'const char* value = std::getenv("NEO_KNOWN_FLAG");\n')
+        self.write("scripts/start.ps1", "$env:NEO_SCRIPT_FLAG = '1'\n")
+        self.write("docs/contract.md", "`NEO_KNOWN_FLAG=1`、`NEO_SCRIPT_FLAG=0`；`NEO_*` 为实验变量。\n")
+        self.assertTrue(checker.check(self.root)["ok"], checker.check(self.root)["issues"])
+        self.write("docs/contract.md", "`NEO_UNKNOWN_FLAG=1` 开启。\n")
+        self.assertIn("DOC010", self.rules())
+        self.write("docs/contract.md", "`NEO_REMOVED_FLAG` 已移除，设置也不会恢复。\n")
+        self.assertNotIn("DOC010", self.rules())
+
+    def test_prerelease_version_requires_exact_match_in_entrypoints(self):
+        self.write("cmake/NeoEditorVersion.cmake", 'set(NEO_EDITOR_VERSION "1.2.3-rc.1")\n')
+        for name in checker.ENTRYPOINTS:
+            self.write(name, "# Product\nCurrent source 1.2.3-rc.1\n")
+        self.assertTrue(checker.check(self.root)["ok"], checker.check(self.root)["issues"])
+        self.write("README.md", "# Product\nCurrent source 1.2.3\n")
+        self.assertIn("DOC005", self.rules())
+        self.write("README.md", "# Product\nCurrent source 1.2.3-rc.10\n")
+        self.assertIn("DOC005", self.rules())
+
+    def test_rule_ids_and_cli_help_stay_in_sync(self):
+        source = (ROOT / "scripts/check-docs.py").read_text(encoding="utf-8")
+        emitted = set(re.findall(r'(?:fail\("|"rule": ")(DOC\d{3})', source))
+        self.assertIn("DOC000", emitted)
+        self.assertEqual(emitted - set(checker.RULES), set())
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/check-docs.py"), "--help"],
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for rule, description in checker.RULES.items():
+            self.assertIn(rule, result.stdout)
+            self.assertIn(description, result.stdout)
+
+
 class RepositoryDocumentationMapping(unittest.TestCase):
+    def test_repository_docs_pass_path_command_and_env_checks(self):
+        result = checker.check(ROOT)
+        self.assertTrue(result["ok"], result["issues"])
+
+    def test_documented_formal_gate_targets_exist_in_check_script(self):
+        script = (ROOT / "scripts/check-neoeditor.ps1").read_text(encoding="utf-8-sig")
+        documented = {
+            "document_tab_cache", "decoration_uniform_pages", "find_actions", "find_search",
+            "image_viewport", "input_line_overlay", "input_model", "input_vertical_alignment",
+            "input_viewport_metrics", "lp_decorations", "mindmap_inline_ui",
+            "text_font_resolution_scope", "text_metrics_cache", "theme_loader",
+            "theme_workbench", "theme_workbench_ui",
+        }
+        self.assertEqual(missing_documented_targets(script, documented), set())
+
+    def test_gate_target_parser_accepts_matches_and_rejects_missing_names(self):
+        script = "$targets = @('alpha', 'beta')\n"
+        self.assertEqual(missing_documented_targets(script, {"alpha", "beta"}), set())
+        self.assertEqual(missing_documented_targets(script, {"beta", "gamma"}), {"gamma"})
+        self.assertEqual(missing_documented_targets("$other = @('alpha')\n", {"alpha"}), {"alpha"})
+        self.assertEqual(missing_documented_targets("$targets = @()\n", {"alpha"}), {"alpha"})
+
     def test_ci_checks_source_only_pushes_with_full_history(self):
         workflow = (ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8-sig")
         self.assertNotIn("paths:", workflow)
