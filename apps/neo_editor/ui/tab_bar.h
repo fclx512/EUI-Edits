@@ -699,6 +699,11 @@ inline void tabList(eui::Ui& ui, AppState& state, const eui::Screen& screen,
     ui.stack("menubar.tabs.list")
         .position(x, top).size(width, height).zIndex(2500)
         .onScroll([&scroll, maxScroll](const core::ScrollEvent& event) {
+            if (event.pixelX != 0.0 || event.pixelY != 0.0) {
+                scroll = std::clamp(scroll - static_cast<float>(event.pixelY), 0.0f, maxScroll);
+                app::requestUpdate();
+                return;
+            }
             const float delta = event.y != 0.0 ? -static_cast<float>(event.y) : static_cast<float>(event.x);
             scroll = std::clamp(scroll + delta * 36.0f, 0.0f, maxScroll);
             app::requestUpdate();
@@ -911,6 +916,11 @@ inline void tabList(eui::Ui& ui, AppState& state, const eui::Screen& screen,
                 .position(leftX, infoTop).size(infoWidth, boxH).clip().zIndex(2600)
                 .onHover(keepInfoAcrossBridge)
                 .onScroll([&infoScroll, maxInfoScroll](const core::ScrollEvent& event) {
+                    if (event.pixelX != 0.0 || event.pixelY != 0.0) {
+                        infoScroll = std::clamp(infoScroll - static_cast<float>(event.pixelY), 0.0f, maxInfoScroll);
+                        app::requestUpdate();
+                        return;
+                    }
                     const float delta = event.y != 0.0 ? -static_cast<float>(event.y) : static_cast<float>(event.x);
                     infoScroll = std::clamp(infoScroll + delta * 36.0f, 0.0f, maxInfoScroll);
                     app::requestUpdate();
@@ -1137,6 +1147,12 @@ inline void tabBarView(eui::Ui& ui, AppState& state, const eui::Screen& screen,
                 if (!tab_bar_detail::tabSwitchEnabled(state)) return;
                 // 用户滚轮横移：解除关闭链，回到普通布局。
                 if (state.closeAnchor.enabled) tab_bar_detail::clearCloseAnchor(state);
+                if (event.pixelX != 0.0 || event.pixelY != 0.0) {
+                    const float pixel = event.pixelX != 0.0 ? event.pixelX : event.pixelY;
+                    state.tabScroll = std::clamp(state.tabScroll - static_cast<float>(pixel), 0.0f, maxScroll);
+                    app::requestUpdate();
+                    return;
+                }
                 const float delta = event.x != 0.0 ? static_cast<float>(event.x) : -static_cast<float>(event.y);
                 state.tabScroll = std::clamp(state.tabScroll + delta * 36.0f, 0.0f, maxScroll);
                 app::requestUpdate();

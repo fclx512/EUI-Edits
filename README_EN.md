@@ -31,6 +31,7 @@ Application icon and document icons for Markdown, text, code, data, and other fi
 - **Live Markdown rendering**: Headings, lists, blockquotes, code blocks, tables, tasks, and local images appear directly in the document; the current line shows its source.
 - **Everyday text editing**: Multiple tabs, a sidebar library, find and replace (optionally scoped to a selection), line numbers, word wrap, and basic syntax coloring; images open in separate read-only tabs.
 - **Writing aids**: Outline, folding, typewriter/focus modes, and wiki links with cross-file heading navigation.
+- **Touch screen**: One-finger drag scrolls the document with inertia, double-tap selects a word, and press-and-hold drags a selection or opens the context menu on release; two-finger gestures are not included.
 - **Reliable saving**: Preserves encoding, BOM, and line endings; checks for external changes; restores unsaved work as separate drafts after an abnormal exit.
 - **Large files**: Files of 512 KiB or more on disk are read in the background; the status bar names the file being opened and the window stays responsive. A decoded body of 1 MiB or more is shown as plain text without syntax coloring or live Markdown rendering. The first layout still runs on the UI thread.
 - **Appearance**: Light/dark themes, fonts and scaling, rounded/square corners; an optional experimental theme workspace supports JSON/CSS import and editing.

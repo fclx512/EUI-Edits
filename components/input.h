@@ -677,11 +677,24 @@ public:
                         }
                         // 先记按下前的光标（显隐冻结值），再把光标移到点击处。
                         state.cursorBeforePress = state.cursor;
-                        state.cursor = InputModel::clampUtf8Boundary(state.text, documentIndex(hit.byteIndex));
+                        const int pressByte = InputModel::clampUtf8Boundary(state.text, documentIndex(hit.byteIndex));
                         state.hasPreferredCursorX = false;
-                        InputModel::clearSelection(state);
-                        state.dragAnchor = state.cursor;
-                        state.selecting = !hit.onGutter && !hit.onLink;
+                        if (event.touch && event.clickCount >= 2 && !hit.onGutter && !hit.onLink) {
+                            // 触摸双击选词：保留词区间，后续拖动按词边界向两侧扩展。
+                            const auto word = InputModel::wordRangeAt(state.text, pressByte);
+                            state.cursor = word.second;
+                            state.selectionStart = word.first;
+                            state.selectionEnd = word.second;
+                            state.dragAnchor = word.first;
+                            state.wordSelectionStart = word.first;
+                            state.wordSelectionEnd = word.second;
+                            state.selecting = true;
+                        } else {
+                            state.cursor = pressByte;
+                            InputModel::clearSelection(state);
+                            state.dragAnchor = state.cursor;
+                            state.selecting = !hit.onGutter && !hit.onLink;
+                        }
                         if (onPointerHit) {
                             // 回调拿到的是文档坐标的字节位置（IME 合成区间已映射回去），
                             // 与刚写进 state.cursor 的值同源 —— 应用层不必自己再换算。
@@ -697,6 +710,8 @@ public:
                         state.pressedGlyphLine = -1;
                         // 松手 = 拖选结束：显隐从下一帧起重新跟随实时光标。
                         state.selecting = false;
+                        state.wordSelectionStart = -1;
+                        state.wordSelectionEnd = -1;
                         if (!callbackContextCurrent()) return;
                         const auto& layout = *callbackLayout;
                         if (pressedLink >= 0 && onPointerHit &&
@@ -746,6 +761,8 @@ public:
                     .onFocusChanged([&state, onFocus](bool focused) {
                         if (!focused) {
                             state.selecting = false;
+                            state.wordSelectionStart = -1;
+                            state.wordSelectionEnd = -1;
                             state.pressedGlyphLine = -1;
                             state.pressedLinkByte = -1;
                             if (!state.compositionText.empty()) {
@@ -800,8 +817,24 @@ public:
                         const float oldVerticalScroll = state.verticalScroll;
                         state.cursor = InputModel::clampUtf8Boundary(state.text, documentIndex(layout.cursorFromPointer(event.x, event.y, state.lastBounds, controlWidth, inset)));
                         state.hasPreferredCursorX = false;
-                        state.selectionStart = state.dragAnchor;
-                        state.selectionEnd = state.cursor;
+                        if (state.wordSelectionStart >= 0 && state.wordSelectionEnd >= state.wordSelectionStart) {
+                            const int wordBegin = state.wordSelectionStart;
+                            const int wordEnd = state.wordSelectionEnd;
+                            if (state.cursor < wordBegin) {
+                                state.selectionStart = wordEnd;
+                                state.selectionEnd = state.cursor;
+                            } else if (state.cursor > wordEnd) {
+                                state.selectionStart = wordBegin;
+                                state.selectionEnd = state.cursor;
+                            } else {
+                                state.selectionStart = wordBegin;
+                                state.selectionEnd = wordEnd;
+                            }
+                            state.dragAnchor = state.selectionStart;
+                        } else {
+                            state.selectionStart = state.dragAnchor;
+                            state.selectionEnd = state.cursor;
+                        }
                         if (allowMultiline) {
                             InputModel::syncVerticalScroll(state, layout, textHeight);
                         } else {
@@ -833,8 +866,22 @@ public:
                     hit.onScroll([&state, callbackLayout, callbackContextCurrent, fontSize](const core::ScrollEvent& event) {
                         if (!callbackContextCurrent()) return;
                         const auto& layout = *callbackLayout;
-                        const float step = std::max(12.0f, fontSize * 2.2f);
                         state.followCaret = false;
+                        if (event.pixelX != 0.0 || event.pixelY != 0.0) {
+                            // 触摸直接操作：1:1 跟随手指；像素增量已由 Runtime 换算成逻辑坐标。
+                            if (!state.wordWrap && event.pixelX != 0.0) {
+                                state.horizontalScroll = std::clamp(
+                                    state.horizontalScroll - static_cast<float>(event.pixelX),
+                                    0.0f,
+                                    std::max(0.0f, layout.textWidth - layout.viewportWidth + fontSize));
+                            }
+                            state.verticalScroll = std::clamp(
+                                state.verticalScroll - static_cast<float>(event.pixelY),
+                                0.0f,
+                                layout.maxVerticalScroll);
+                            return;
+                        }
+                        const float step = std::max(12.0f, fontSize * 2.2f);
                         if(!state.wordWrap && event.x != 0) state.horizontalScroll=std::clamp(state.horizontalScroll-static_cast<float>(event.x)*step,0.0f,std::max(0.0f,layout.textWidth-layout.viewportWidth+fontSize));
                         state.verticalScroll = std::clamp(
                             state.verticalScroll - static_cast<float>(event.y) * step,
@@ -856,6 +903,8 @@ public:
                         // 兜底：键盘一动就结束"拖选冻结"（正常松手路径走 onRelease；
                         // 只有错过松手事件——比如窗口中途失焦——才靠这里自愈）。
                         state.selecting = false;
+                        state.wordSelectionStart = -1;
+                        state.wordSelectionEnd = -1;
                         bool changed = false;
                         bool handled = true;
                         const bool shortcut = event.modifiers.shortcut();
@@ -998,6 +1047,8 @@ public:
                     .onTextInput([&state, allowMultiline, onChange, onImagePaste, width, inset, baseInset, textWidth, fontSize, fontFamily](const core::TextInputEvent& event) {
                         state.followCaret = true;
                         state.selecting = false;
+                        state.wordSelectionStart = -1;
+                        state.wordSelectionEnd = -1;
                         bool changed = false;
                         const std::string nextComposition = event.composing
                             ? InputModel::filteredText(event.compositionText, allowMultiline)
@@ -1717,6 +1768,11 @@ public:
                     const float barX = width_ - scrollbarWidth;
                     const auto wheel = [&state, maximum, fontSize](const core::ScrollEvent& event) {
                         state.followCaret = false;
+                        if (event.pixelY != 0.0) {
+                            state.verticalScroll = std::clamp(
+                                state.verticalScroll - static_cast<float>(event.pixelY), 0.0f, maximum);
+                            return;
+                        }
                         state.verticalScroll = std::clamp(state.verticalScroll - static_cast<float>(event.y) *
                             std::max(12.0f, fontSize * 2.2f), 0.0f, maximum);
                     };

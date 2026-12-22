@@ -161,6 +161,10 @@ struct PointerEvent {
     PointerButton button = PointerButton::None;
     PointerButtons buttons;
     KeyModifiers modifiers;
+    // A touch tap arrives as a queued press/release pair; long-press drags and
+    // double-tap drags reuse the same pointer path. clickCount=2 selects a word.
+    bool touch = false;
+    int clickCount = 1;
 
     bool isDown(PointerButton value) const { return buttons.contains(value); }
     bool isPress(PointerButton value) const {
@@ -172,10 +176,22 @@ struct PointerEvent {
 };
 
 struct ScrollEvent {
+    // Wheel/line deltas (positive = wheel up/left).
     double x = 0.0;
     double y = 0.0;
+    // Pixel deltas from direct touch panning (logical DIPs after Runtime
+    // scaling), positive = finger moving down/right (same direction as a
+    // positive wheel delta).
+    double pixelX = 0.0;
+    double pixelY = 0.0;
+    bool touch = false;
+    // Optional touch contact position for scroll target hit testing. Stored in
+    // the backend's raw client coordinates and scaled by Runtime.
+    bool hasPosition = false;
+    double sourceX = 0.0;
+    double sourceY = 0.0;
 
-    bool active() const { return x != 0.0 || y != 0.0; }
+    bool active() const { return x != 0.0 || y != 0.0 || pixelX != 0.0 || pixelY != 0.0; }
 };
 
 struct InteractionState {

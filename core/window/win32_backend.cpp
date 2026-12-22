@@ -1,5 +1,6 @@
 #include "core/window/win32_host.h"
 #include "core/input/input_state.h"
+#include "core/input/touch_gesture.h"
 #include "core/platform/platform.h"
 #include "core/render/resize_trace.h"
 #include <windowsx.h>
@@ -14,6 +15,28 @@
 
 namespace core::window {
 namespace {
+// Single-touch gesture state. Additional fingers are ignored until the primary
+// contact ends; two-finger gestures are intentionally out of scope.
+enum class TouchMode {
+    None,
+    Pending,
+    Pan,
+    Select,
+    LongPress
+};
+struct TouchGesture {
+    UINT32 pointerId = 0;
+    bool active = false;
+    TouchMode mode = TouchMode::None;
+    POINT down{};
+    POINT last{};
+    POINT downScreen{};
+    ULONGLONG downTick = 0;
+    bool doubleTap = false;
+    bool pressQueued = false;
+    core::touch::VelocityTracker tracker;
+};
+
 struct State {
     WindowCreateRequest request;
     std::vector<std::string> droppedPaths;
@@ -29,6 +52,15 @@ struct State {
     COLORREF paintBackground = RGB(245, 245, 245);
     double refreshDeadline = 0;
     std::uint64_t sizeGeneration = 0, presentedGeneration = 0;
+    TouchGesture touch;
+    bool tapValid = false;
+    POINT lastTapScreen{};
+    ULONGLONG lastTapTick = 0;
+    bool flingActive = false;
+    double flingVx = 0, flingVy = 0;
+    ULONGLONG flingTick = 0;
+    POINT flingPoint{};
+    bool ignoreNextCaptureChanged = false;
     void (*size)(void*, int, int) = nullptr;
     void (*refresh)(void*) = nullptr;
     void (*scale)(void*, float, float) = nullptr;
@@ -42,6 +74,8 @@ DWORD uiThread = 0;
 Handle mainHandle = nullptr;
 constexpr UINT wakeMessage = WM_APP + 0x317;
 constexpr UINT_PTR resizeTimer = 0x317;
+constexpr UINT_PTR touchLongPressTimer = 0x318;
+constexpr UINT_PTR touchFlingTimer = 0x319;
 State* state(void* window) {
     auto i = states.find(static_cast<HWND>(window));
     return i == states.end() ? nullptr : i->second.get();
@@ -165,6 +199,57 @@ void updateVisualPointerAtScreen(HWND hwnd, POINT screen, bool focusLost) {
     core::queueVisualPointerMotion(hwnd, client.x, client.y);
 }
 
+void stopTouchFling(HWND hwnd, State& s) {
+    if (s.flingActive) {
+        KillTimer(hwnd, touchFlingTimer);
+    }
+    s.flingActive = false;
+    s.flingVx = 0.0;
+    s.flingVy = 0.0;
+}
+
+void releaseTouchCapture(HWND hwnd, State& s) {
+    if (GetCapture() == hwnd) {
+        s.ignoreNextCaptureChanged = true;
+        ReleaseCapture();
+        s.ignoreNextCaptureChanged = false;
+    }
+}
+
+void clearTouchGesture(HWND hwnd, State& s, bool cancelPressed) {
+    KillTimer(hwnd, touchLongPressTimer);
+    const bool active = s.touch.active;
+    const bool pressed = s.touch.pressQueued;
+    s.touch = TouchGesture{};
+    if (active) {
+        releaseTouchCapture(hwnd, s);
+    }
+    if (cancelPressed && pressed) {
+        core::cancelPointerInput(hwnd);
+    }
+}
+
+bool touchClientPoint(HWND hwnd, UINT32 pointerId, POINT& client, POINTER_INFO* pointerInfo = nullptr) {
+    POINTER_INFO info{};
+    if (!GetPointerInfo(pointerId, &info)) {
+        return false;
+    }
+    POINT point = info.ptPixelLocation;
+    if (!ScreenToClient(hwnd, &point)) {
+        return false;
+    }
+    client = point;
+    if (pointerInfo) {
+        *pointerInfo = info;
+    }
+    return true;
+}
+
+void cancelTouchGesture(HWND hwnd, State& s) {
+    clearTouchGesture(hwnd, s, true);
+    stopTouchFling(hwnd, s);
+}
+
 LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     State* s = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
@@ -230,7 +315,36 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
             win32::cancelRefresh(hwnd);
             if (s->paintPending && s->refresh && !IsIconic(hwnd)) s->refresh(hwnd);
             return 0;
-        } break;
+        }
+        if (w == touchLongPressTimer) {
+            if (s->input && s->touch.active && s->touch.mode == TouchMode::Pending) {
+                KillTimer(hwnd, touchLongPressTimer);
+                s->touch.mode = TouchMode::LongPress;
+            }
+            return 0;
+        }
+        if (w == touchFlingTimer) {
+            if (!s->input || !s->flingActive) {
+                stopTouchFling(hwnd, *s);
+                return 0;
+            }
+            const ULONGLONG now = GetTickCount64();
+            const double dt = static_cast<double>(now - s->flingTick) / 1000.0;
+            s->flingTick = now;
+            const core::touch::FlingStep step =
+                core::touch::advanceFling(s->flingVx, s->flingVy, dt);
+            if (step.dx != 0.0 || step.dy != 0.0) {
+                core::queueTouchScrollInput(hwnd, s->flingPoint.x, s->flingPoint.y, step.dx, step.dy);
+            }
+            s->flingVx = step.vx;
+            s->flingVy = step.vy;
+            if (!step.active) {
+                s->flingActive = false;
+                KillTimer(hwnd, touchFlingTimer);
+            }
+            return 0;
+        }
+        break;
     case WM_DPICHANGED: {
         if (s->scale) s->scale(hwnd, LOWORD(w) / 96.0f, HIWORD(w) / 96.0f);
         const RECT* r = reinterpret_cast<RECT*>(l);
@@ -269,6 +383,7 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         s->focusLost = true;
         core::queueVisualPointerPresence(hwnd, false);
         cancelIme(hwnd, *s);
+        cancelTouchGesture(hwnd, *s);
         if (s->input) core::cancelInput(hwnd);
         if (s->focus) s->focus(hwnd,0); break;
     case WM_IME_SETCONTEXT:
@@ -282,6 +397,204 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     }
     if (!s->input) return DefWindowProcW(hwnd, message, w, l);
     switch (message) {
+    case WM_POINTERDOWN: {
+        const UINT32 pointerId = GET_POINTERID_WPARAM(w);
+        POINTER_INPUT_TYPE pointerType = PT_MOUSE;
+        if (!GetPointerType(pointerId, &pointerType)) return 0;
+        if (pointerType != PT_TOUCH) break;
+        if (s->touch.active) return 0; // Ignore additional fingers.
+        POINT client{};
+        POINTER_INFO info{};
+        if (!touchClientPoint(hwnd, pointerId, client, &info)) return 0;
+        RECT bounds{};
+        GetClientRect(hwnd, &bounds);
+        if (!PtInRect(&bounds, client)) return 0;
+        stopTouchFling(hwnd, *s);
+        s->touch = TouchGesture{};
+        s->touch.active = true;
+        s->touch.pointerId = pointerId;
+        s->touch.mode = TouchMode::Pending;
+        s->touch.down = client;
+        s->touch.last = client;
+        s->touch.downScreen = info.ptPixelLocation;
+        const ULONGLONG now = GetTickCount64();
+        s->touch.downTick = now;
+        const UINT dpi = GetDpiForWindow(hwnd);
+        const int doubleWidth = std::max(4, GetSystemMetricsForDpi(SM_CXDOUBLECLK, dpi));
+        const int doubleHeight = std::max(4, GetSystemMetricsForDpi(SM_CYDOUBLECLK, dpi));
+        s->touch.doubleTap = s->tapValid &&
+            now - s->lastTapTick <= GetDoubleClickTime() &&
+            std::abs(info.ptPixelLocation.x - s->lastTapScreen.x) <= doubleWidth &&
+            std::abs(info.ptPixelLocation.y - s->lastTapScreen.y) <= doubleHeight;
+        s->tapValid = false;
+        s->touch.tracker.reset();
+        s->touch.tracker.add(static_cast<double>(now) / 1000.0, client.x, client.y);
+        SetCapture(hwnd);
+        SetTimer(hwnd, touchLongPressTimer,
+                 static_cast<UINT>(core::touch::kLongPressSeconds * 1000.0), nullptr);
+        if (GetForegroundWindow() != hwnd) SetForegroundWindow(hwnd);
+        if (GetFocus() != hwnd) SetFocus(hwnd);
+        return 0;
+    }
+    case WM_POINTERUPDATE: {
+        const UINT32 pointerId = GET_POINTERID_WPARAM(w);
+        POINTER_INPUT_TYPE pointerType = PT_MOUSE;
+        if (!GetPointerType(pointerId, &pointerType)) return 0;
+        if (pointerType != PT_TOUCH) break;
+        if (!s->touch.active || pointerId != s->touch.pointerId) return 0;
+        POINT client{};
+        POINTER_INFO info{};
+        if (!touchClientPoint(hwnd, pointerId, client, &info)) return 0;
+        if ((info.pointerFlags & POINTER_FLAG_CANCELED) != 0) {
+            const bool pressed = s->touch.pressQueued;
+            clearTouchGesture(hwnd, *s, pressed);
+            stopTouchFling(hwnd, *s);
+            return 0;
+        }
+        const POINT previous = s->touch.last;
+        s->touch.last = client;
+        const ULONGLONG now = GetTickCount64();
+        const double dpiScale = GetDpiForWindow(hwnd) / 96.0;
+        const double slop = core::touch::slopPixels(static_cast<float>(dpiScale));
+        const double dxDown = client.x - s->touch.down.x;
+        const double dyDown = client.y - s->touch.down.y;
+        if (s->touch.mode == TouchMode::Pending) {
+            const core::touch::Gesture gesture =
+                core::touch::decideMove(s->touch.doubleTap, dxDown, dyDown, slop);
+            if (gesture == core::touch::Gesture::Pending) return 0;
+            KillTimer(hwnd, touchLongPressTimer);
+            s->touch.tracker.reset();
+            s->touch.tracker.add(static_cast<double>(s->touch.downTick) / 1000.0,
+                                 static_cast<double>(s->touch.down.x),
+                                 static_cast<double>(s->touch.down.y));
+            s->touch.tracker.add(static_cast<double>(now) / 1000.0,
+                                 static_cast<double>(client.x),
+                                 static_cast<double>(client.y));
+            if (gesture == core::touch::Gesture::Pan) {
+                s->touch.mode = TouchMode::Pan;
+                if (dxDown != 0.0 || dyDown != 0.0) {
+                    core::queueTouchScrollInput(hwnd, client.x, client.y, dxDown, dyDown);
+                }
+            } else {
+                s->touch.mode = TouchMode::Select;
+                s->touch.pressQueued = true;
+                core::queueTouchPointerButton(hwnd, s->touch.down.x, s->touch.down.y,
+                    PointerButton::Left, PointerAction::Press, modifiers(), 2);
+                core::queueTouchPointerMotion(hwnd, client.x, client.y,
+                    PointerButton::Left, modifiers());
+            }
+            return 0;
+        }
+        if (s->touch.mode == TouchMode::LongPress) {
+            if (!core::touch::withinSlop(dxDown, dyDown, slop)) {
+                s->touch.mode = TouchMode::Select;
+                s->touch.pressQueued = true;
+                core::queueTouchPointerButton(hwnd, s->touch.down.x, s->touch.down.y,
+                    PointerButton::Left, PointerAction::Press, modifiers(), 1);
+                core::queueTouchPointerMotion(hwnd, client.x, client.y,
+                    PointerButton::Left, modifiers());
+            }
+            return 0;
+        }
+        if (s->touch.mode == TouchMode::Select) {
+            core::queueTouchPointerMotion(hwnd, client.x, client.y,
+                PointerButton::Left, modifiers());
+            return 0;
+        }
+        if (s->touch.mode == TouchMode::Pan) {
+            const double dx = static_cast<double>(client.x - previous.x);
+            const double dy = static_cast<double>(client.y - previous.y);
+            if (dx != 0.0 || dy != 0.0) {
+                core::queueTouchScrollInput(hwnd, client.x, client.y, dx, dy);
+                s->touch.tracker.add(static_cast<double>(now) / 1000.0,
+                                     static_cast<double>(client.x),
+                                     static_cast<double>(client.y));
+            }
+            return 0;
+        }
+        return 0;
+    }
+    case WM_POINTERUP: {
+        const UINT32 pointerId = GET_POINTERID_WPARAM(w);
+        if (!s->touch.active || pointerId != s->touch.pointerId) return 0;
+        POINT client = s->touch.last;
+        POINTER_INFO info{};
+        const bool haveInfo = touchClientPoint(hwnd, pointerId, client, &info);
+        const bool canceled = haveInfo && (info.pointerFlags & POINTER_FLAG_CANCELED) != 0;
+        const TouchMode mode = s->touch.mode;
+        const bool doubleTap = s->touch.doubleTap;
+        const bool pressQueued = s->touch.pressQueued;
+        const POINT down = s->touch.down;
+        const POINT downScreen = s->touch.downScreen;
+        const ULONGLONG now = GetTickCount64();
+        KillTimer(hwnd, touchLongPressTimer);
+        s->touch.active = false;
+        releaseTouchCapture(hwnd, *s);
+        if (canceled) {
+            if (pressQueued) core::cancelPointerInput(hwnd);
+            s->touch = TouchGesture{};
+            s->tapValid = false;
+            return 0;
+        }
+        if (mode == TouchMode::Pending) {
+            const int count = doubleTap ? 2 : 1;
+            core::queueTouchPointerButton(hwnd, down.x, down.y, PointerButton::Left,
+                PointerAction::Press, modifiers(), count);
+            core::queueTouchPointerButton(hwnd, down.x, down.y, PointerButton::Left,
+                PointerAction::Release, modifiers(), count);
+            if (doubleTap) {
+                s->tapValid = false;
+            } else {
+                s->tapValid = true;
+                s->lastTapScreen = downScreen;
+                s->lastTapTick = now;
+            }
+        } else if (mode == TouchMode::LongPress) {
+            // Windows press-and-hold: release without dragging opens the
+            // context menu; dragging switched to Select above.
+            core::queueTouchPointerButton(hwnd, down.x, down.y, PointerButton::Right,
+                PointerAction::Press, modifiers(), 1);
+            core::queueTouchPointerButton(hwnd, down.x, down.y, PointerButton::Right,
+                PointerAction::Release, modifiers(), 1);
+            s->tapValid = false;
+        } else if (mode == TouchMode::Select) {
+            if (pressQueued) {
+                core::queueTouchPointerButton(hwnd, client.x, client.y, PointerButton::Left,
+                    PointerAction::Release, modifiers(), doubleTap ? 2 : 1);
+            }
+            s->tapValid = false;
+        } else if (mode == TouchMode::Pan) {
+            double vx = 0.0;
+            double vy = 0.0;
+            s->touch.tracker.velocity(static_cast<double>(now) / 1000.0, vx, vy);
+            s->touch.tracker.reset();
+            s->tapValid = false;
+            if (core::touch::distance(vx, vy) > 120.0) {
+                s->flingActive = true;
+                s->flingVx = vx;
+                s->flingVy = vy;
+                s->flingPoint = client;
+                s->flingTick = now;
+                SetTimer(hwnd, touchFlingTimer, 15, nullptr);
+            }
+        }
+        if (mode != TouchMode::Pan) {
+            // Touch has no lingering hover state; clear the synthetic hover
+            // position after the queued press/release has been dispatched.
+            core::queuePointerPresence(hwnd, false);
+        }
+        s->touch = TouchGesture{};
+        return 0;
+    }
+    case WM_POINTERCAPTURECHANGED: {
+        const UINT32 pointerId = GET_POINTERID_WPARAM(w);
+        if (s->touch.active && pointerId == s->touch.pointerId) {
+            const bool pressed = s->touch.pressQueued;
+            clearTouchGesture(hwnd, *s, pressed);
+            stopTouchFling(hwnd, *s);
+        }
+        return 0;
+    }
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0}; TrackMouseEvent(&tracking);
         core::queuePointerPresence(hwnd, true);
@@ -321,7 +634,20 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
         if (!down && core::detail::pointerState(hwnd).buttons.empty()) ReleaseCapture();
         return TRUE;
     }
-    case WM_CAPTURECHANGED: if (reinterpret_cast<HWND>(l) != hwnd) core::cancelInput(hwnd); return 0;
+    case WM_CAPTURECHANGED:
+        if (s->ignoreNextCaptureChanged) {
+            s->ignoreNextCaptureChanged = false;
+            return 0;
+        }
+        if (s->touch.active) {
+            const bool pressed = s->touch.pressQueued;
+            clearTouchGesture(hwnd, *s, pressed);
+            stopTouchFling(hwnd, *s);
+            if (pressed) core::cancelPointerInput(hwnd);
+            return 0;
+        }
+        if (reinterpret_cast<HWND>(l) != hwnd) core::cancelInput(hwnd);
+        return 0;
     case WM_MOUSEWHEEL: core::queueScrollInput(hwnd,0,GET_WHEEL_DELTA_WPARAM(w)/120.0); return 0;
     case WM_MOUSEHWHEEL: core::queueScrollInput(hwnd,GET_WHEEL_DELTA_WPARAM(w)/120.0,0); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
@@ -399,7 +725,11 @@ void destroyWindow(Handle window) {
     win32::cancelRefresh(hwnd);
     // Teardown messages must not recreate an input queue or call a retired runner.
     if (auto s = state(window)) {
-        s->input = false; s->user = nullptr;
+        KillTimer(hwnd, touchLongPressTimer);
+        KillTimer(hwnd, touchFlingTimer);
+        s->input = false; s->touch = TouchGesture{}; s->flingActive = false;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        s->user = nullptr;
         s->size = nullptr; s->refresh = nullptr; s->scale = nullptr;
         s->focus = nullptr; s->iconify = nullptr; s->closing = nullptr;
     }
@@ -450,7 +780,18 @@ void setImeCursorRect(Handle window,float x,float y,float width,float height) {
 }
 std::vector<std::string> consumeDroppedPaths(Handle window) {if(auto s=state(window)) {auto paths=std::move(s->droppedPaths);s->droppedPaths.clear();return paths;}return {}; }
 void installInputCallbacks(Handle window) { if(auto s=state(window)) s->input=true; }
-void uninstallInputCallbacks(Handle window) { if(auto s=state(window)) s->input=false; }
+void uninstallInputCallbacks(Handle window) {
+    if (auto s = state(window)) {
+        s->input = false;
+        auto hwnd = static_cast<HWND>(window);
+        KillTimer(hwnd, touchLongPressTimer);
+        KillTimer(hwnd, touchFlingTimer);
+        const bool active = s->touch.active;
+        s->touch = TouchGesture{};
+        if (active) releaseTouchCapture(hwnd, *s);
+        s->flingActive = false;
+    }
+}
 bool queryImeComposition(Handle window,std::string& text,bool& composing) {
     auto s = state(window);
     composing = s && s->composing && !s->cancelledIme && !s->focusLost;

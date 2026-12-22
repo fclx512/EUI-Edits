@@ -10,9 +10,9 @@ EUI-Edits is a lightweight replacement for Windows Notepad. The current source v
 
 Run the single `EUI-Edits-<version>-windows-x64.exe` directly on Windows 10/11 x64; no installation is needed. Resources and licenses are embedded. View or export licenses in Settings → About, or run `EXE --export-licenses [output-path]`. Settings, sessions, and recovery copies are stored in `%APPDATA%\EUI-Edits\`.
 
-菜单或拖入均可打开文本和图片。文档库分层、分批加载目录元数据，打开文件才读取正文；聚焦条目后按 F2 重命名。图片在编辑区的独立只读标签中查看，支持切换、关闭、重排及独立视角。磁盘文件达到 512 KiB 时在后台读取；解码后的正文达到 1 MiB 时按纯文本打开。可在「设置 → 文件与系统」登记 TXT / Markdown 打开方式。
+菜单或拖入均可打开文本和图片。文档库分层、分批加载目录元数据，打开文件才读取正文；聚焦条目后按 F2 重命名。图片在编辑区的独立只读标签中查看，支持切换、关闭、重排及独立视角。磁盘文件达到 512 KiB 时在后台读取；解码后的正文达到 1 MiB 时按纯文本打开。可在「设置 → 文件与系统」登记 TXT / Markdown 打开方式。触摸屏支持单指滚动、双击选词、长按拖动选字与长按松手右键菜单，不包含双指手势。
 
-Open text or images from the menu or by dropping files into the window. The library loads directory metadata one level and one batch at a time, reading document contents when opened; press F2 on a focused entry to rename. Images open in independent read-only tabs inside the editor region, with switching, closing, reordering, and per-tab views. Files of 512 KiB or more on disk are read in the background; a decoded body of 1 MiB or more opens as plain text. Register TXT and Markdown Open with options under Settings → Files & system.
+Open text or images from the menu or by dropping files into the window. The library loads directory metadata one level and one batch at a time, reading document contents when opened; press F2 on a focused entry to rename. Images open in independent read-only tabs inside the editor region, with switching, closing, reordering, and per-tab views. Files of 512 KiB or more on disk are read in the background; a decoded body of 1 MiB or more opens as plain text. Register TXT and Markdown Open with options under Settings → Files & system. On touch screens, one-finger scrolling, double-tap word selection, press-and-hold drag selection, and press-and-hold context menus are supported; two-finger gestures are not.
 
 ## 开发 / Development
 

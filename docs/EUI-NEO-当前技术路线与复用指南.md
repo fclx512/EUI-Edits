@@ -229,6 +229,7 @@ Win32包含PMv2初始化与WM_DPICHANGED建议矩形处理，不等于任意布�
 - 输入正文、隐藏标记后的可见位置、视觉行/表格段与几何是不同域。UTF-8字节端点不得直接减1定位中文字形；有装饰的输入需整体带上line map、布局、选择和相应回归。
 - `InputBuilder::valueRef` 仅借用稳定lvalue到同步build结束；拒绝临时串，异步/存留builder必须另保证生命周期。拥有值接口与内容比较仍保留。行号复用检查正文、revision、完整布局和无组合输入，不能换成短revision键。
 - `onDragUpdate` 返回是否确实改变状态；需要更新时返回true。兼容onDrag仍请求更新，不能用false掩盖滚动/选区变化。相关实现与语义见维护者本地过程记录（`local-docs/repo-docs/`）。
+- Win32 单指触摸经 `WM_POINTER` 进入，沿用 Windows 触摸语义：点按抬起后作为一次点击，拖动走像素滚动（内容跟随手指并有惯性），双击在输入框内选词并支持继续拖动扩展，长按后拖动选字、长按松手打开右键菜单。`PointerEvent.touch/clickCount` 标记触摸点击与双击，`ScrollEvent.pixelX/pixelY` 携带逻辑像素增量与接触位置；Runtime 对受控滚动状态直接按像素偏移，自定义 `onScroll` 需读取像素字段才会响应触摸滚动。仅处理主触摸指针，不实现双指手势；焦点丢失或捕获被抢会取消当前触摸。手势判定与惯性纯逻辑在 `core/input/touch_gesture.h`。真实触摸屏消息、长按计时、惯性与触摸键盘尚未在本仓库本机验收。
 - IME原生Win32实现与GLFW平台桥不同；失焦、指针按下、禁用输入会取消组合。源码有候选位置和UTF-16/UTF-8转换，迟到result及实际输入法行为仍需目标环境验证。
 - `InputBuilder::lineOverlay(callback, key)` 在同步 build 内给出可见源行首及输入框局部矩形；回调复用正文几何、滚动和根裁剪。外部视图状态变化必须改变 key，事件闭包不能保留临时行引用。`LineDecoration::hiddenByView` 区分只读视图替换与章节折叠，fold reveal 只处理折叠原因。具体使用见[思维导图只读预览](思维导图只读预览.md)。
 - virtualList要求固定rowHeight；受控offset、可见范围、内容高度与Runtime滚动状态保持同一真值。可变高度列表需要新的测量/索引契约。

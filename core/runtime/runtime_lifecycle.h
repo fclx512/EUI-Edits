@@ -86,6 +86,9 @@ inline bool Runtime::update(core::window::Handle window, float deltaSeconds, flo
         textInputEvent = {};
         scrollEvent = {};
     }
+    const float scrollPixelScale = dpiScale > 0.0f ? pointerScale / dpiScale : 1.0f;
+    scrollEvent.pixelX *= scrollPixelScale;
+    scrollEvent.pixelY *= scrollPixelScale;
     animating_ = false;
     nextTimerWakeSeconds_ = std::numeric_limits<float>::infinity();
     composeRequested_ = false;
@@ -109,7 +112,13 @@ inline bool Runtime::update(core::window::Handle window, float deltaSeconds, flo
     syncScrollStateBindings(false);
     std::string deferredScrollTarget;
     if (scrollEvent.active()) {
-        const std::string target = hitTestScrollable(pointerEvents.back(), dpiScale);
+        PointerEvent scrollPointer;
+        if (scrollEvent.hasPosition) {
+            scrollPointer.x = scrollEvent.sourceX * pointerScale;
+            scrollPointer.y = scrollEvent.sourceY * pointerScale;
+        }
+        const std::string target = hitTestScrollable(
+            scrollEvent.hasPosition ? scrollPointer : pointerEvents.back(), dpiScale);
         const Element* element = ui_.find(target);
         // Custom viewers consume pointer-local anchors; motion in this batch
         // must reach onMove before their wheel callback. Runtime scrollers

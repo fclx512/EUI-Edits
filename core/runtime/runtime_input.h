@@ -282,7 +282,23 @@ inline void Runtime::updateScroll(const ScrollEvent& event, const std::string& t
 
     if (element != nullptr) {
         if (!element->scrollStateId.empty() && !element->disabled) {
-            applyRuntimeScroll(*element, -static_cast<float>(event.y) * scrollStepFor(*element));
+            if (event.pixelX != 0.0 || event.pixelY != 0.0) {
+                // Direct touch panning tracks the finger 1:1 instead of waiting
+                // for wheel impulse integration. Fling events reuse this path.
+                auto state = instances_.scrollStates.find(element->scrollStateId);
+                if (state != instances_.scrollStates.end() && state->second.maxOffset > 0.0f) {
+                    state->second.velocity = 0.0f;
+                    const float next = state->second.offset - static_cast<float>(event.pixelY);
+                    const float clamped = std::clamp(next, 0.0f, state->second.maxOffset);
+                    if (!closeEnough(clamped, state->second.offset)) {
+                        setScrollOffset(element->scrollStateId, clamped);
+                        paintRequested_ = true;
+                    }
+                }
+            }
+            if (event.y != 0.0 || event.x != 0.0) {
+                applyRuntimeScroll(*element, -static_cast<float>(event.y) * scrollStepFor(*element));
+            }
             return;
         }
         if (element->onScroll && !element->disabled) {

@@ -107,6 +107,24 @@ bool verifyInputMessages(core::window::Handle window) {
     return ok;
 }
 
+bool verifyPointerMessageSafety(core::window::Handle window) {
+    const HWND hwnd = static_cast<HWND>(window);
+    // Synthetic WM_POINTER messages with an unknown pointer id must not start
+    // a gesture or queue touch input; real touch hardware is covered on device.
+    SendMessageW(hwnd, WM_POINTERDOWN, MAKEWPARAM(0x7ffd, 0), 0);
+    SendMessageW(hwnd, WM_POINTERUPDATE, MAKEWPARAM(0x7ffd, 0), 0);
+    SendMessageW(hwnd, WM_POINTERUP, MAKEWPARAM(0x7ffd, 0), 0);
+    SendMessageW(hwnd, WM_POINTERCAPTURECHANGED, MAKEWPARAM(0x7ffd, 0), 0);
+    const auto events = core::consumePointerEvents(window);
+    const auto scroll = core::consumeScrollInput(window);
+    bool touched = false;
+    for (const auto& event : events) {
+        touched = touched || event.touch || event.action == core::PointerAction::Press;
+    }
+    return expect(!touched && !scroll.touch && !scroll.active(),
+                  "unknown pointer message id queued touch input");
+}
+
 bool verifyUninstallStopsInput(core::window::Handle window) {
     core::window::uninstallInputCallbacks(window);
     const HWND hwnd = static_cast<HWND>(window);
@@ -236,6 +254,7 @@ int main() {
     core::window::installInputCallbacks(window);
 
     bool ok = verifyInputMessages(window);
+    ok &= verifyPointerMessageSafety(window);
     ok &= verifyFileDrop(window);
     ok &= verifyImeFocusLifecycle(window);
     ok &= verifyImeActivationLifecycle(window);

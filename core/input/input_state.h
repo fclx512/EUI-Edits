@@ -3,6 +3,7 @@
 #include "core/input/input_types.h"
 #include "core/window/window_backend.h"
 
+#include <algorithm>
 #include <array>
 #include <unordered_map>
 #include <utility>
@@ -19,6 +20,8 @@ struct QueuedPointerEvent {
     PointerButton button = PointerButton::None;
     PointerButtons buttons;
     KeyModifiers modifiers;
+    bool touch = false;
+    int clickCount = 1;
 };
 
 struct InputQueue {
@@ -32,6 +35,12 @@ struct InputQueue {
     KeyModifiers modifiers;
     double scrollX = 0.0;
     double scrollY = 0.0;
+    double scrollPixelX = 0.0;
+    double scrollPixelY = 0.0;
+    bool scrollTouch = false;
+    bool scrollHasPosition = false;
+    double scrollSourceX = 0.0;
+    double scrollSourceY = 0.0;
     bool compositionChanged = false;
 };
 
@@ -164,6 +173,24 @@ inline void queuePointerMotion(window::Handle window,
     detail::pushPointerEvent(state, {x, y, PointerAction::Move, PointerButton::None, buttons, modifiers});
 }
 
+inline void queueTouchPointerMotion(window::Handle window,
+                                    double x,
+                                    double y,
+                                    PointerButtons buttons,
+                                    const KeyModifiers& modifiers) {
+    detail::PointerState& state = detail::pointerState(window);
+    state.x = x;
+    state.y = y;
+    state.buttons = buttons;
+    state.modifiers = modifiers;
+    state.hasPosition = true;
+    state.inside = true;
+    state.visualX = x;
+    state.visualY = y;
+    state.visualInside = true;
+    detail::pushPointerEvent(state, {x, y, PointerAction::Move, PointerButton::None, buttons, modifiers, true, 1});
+}
+
 inline void queuePointerButton(window::Handle window,
                                double x,
                                double y,
@@ -185,6 +212,32 @@ inline void queuePointerButton(window::Handle window,
     state.visualY = y;
     state.visualInside = true;
     detail::pushPointerEvent(state, {x, y, action, button, state.buttons, modifiers});
+}
+
+inline void queueTouchPointerButton(window::Handle window,
+                                    double x,
+                                    double y,
+                                    PointerButton button,
+                                    PointerAction action,
+                                    const KeyModifiers& modifiers,
+                                    int clickCount = 1) {
+    if (button == PointerButton::None ||
+        (action != PointerAction::Press && action != PointerAction::Release)) {
+        return;
+    }
+    detail::PointerState& state = detail::pointerState(window);
+    state.x = x;
+    state.y = y;
+    state.buttons.set(button, action == PointerAction::Press);
+    state.modifiers = modifiers;
+    state.hasPosition = true;
+    state.inside = true;
+    state.visualX = x;
+    state.visualY = y;
+    state.visualInside = true;
+    detail::pushPointerEvent(state, {
+        x, y, action, button, state.buttons, modifiers, true, std::max(1, clickCount)
+    });
 }
 
 inline void queuePointerPresence(window::Handle window, bool inside) {
@@ -255,6 +308,20 @@ inline void queueScrollInput(window::Handle window, double x, double y) {
     detail::InputQueue& queue = detail::inputQueue(window);
     queue.scrollX += x;
     queue.scrollY += y;
+}
+
+inline void queueTouchScrollInput(window::Handle window,
+                                  double sourceX,
+                                  double sourceY,
+                                  double pixelX,
+                                  double pixelY) {
+    detail::InputQueue& queue = detail::inputQueue(window);
+    queue.scrollPixelX += pixelX;
+    queue.scrollPixelY += pixelY;
+    queue.scrollTouch = true;
+    queue.scrollHasPosition = true;
+    queue.scrollSourceX = sourceX;
+    queue.scrollSourceY = sourceY;
 }
 
 inline void queueKeyInput(window::Handle window, const KeyEvent& event) {
@@ -343,9 +410,23 @@ inline TextInputEvent consumeTextInput(window::Handle window) {
 
 inline ScrollEvent consumeScrollInput(window::Handle window) {
     detail::InputQueue& queue = detail::inputQueue(window);
-    ScrollEvent scroll{queue.scrollX, queue.scrollY};
+    ScrollEvent scroll;
+    scroll.x = queue.scrollX;
+    scroll.y = queue.scrollY;
+    scroll.pixelX = queue.scrollPixelX;
+    scroll.pixelY = queue.scrollPixelY;
+    scroll.touch = queue.scrollTouch;
+    scroll.hasPosition = queue.scrollHasPosition;
+    scroll.sourceX = queue.scrollSourceX;
+    scroll.sourceY = queue.scrollSourceY;
     queue.scrollX = 0.0;
     queue.scrollY = 0.0;
+    queue.scrollPixelX = 0.0;
+    queue.scrollPixelY = 0.0;
+    queue.scrollTouch = false;
+    queue.scrollHasPosition = false;
+    queue.scrollSourceX = 0.0;
+    queue.scrollSourceY = 0.0;
     return scroll;
 }
 
@@ -382,6 +463,8 @@ inline std::vector<PointerEvent> consumePointerEvents(window::Handle window, flo
         event.button = raw.button;
         event.buttons = raw.buttons;
         event.modifiers = raw.modifiers;
+        event.touch = raw.touch;
+        event.clickCount = raw.clickCount;
         if (positionValid) {
             state.dispatchedX = event.x;
             state.dispatchedY = event.y;

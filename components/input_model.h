@@ -893,6 +893,9 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
         int selectionEnd = 0;
         int dragAnchor = 0;
         bool selecting = false;        // 指针按住（按下到松开）拖选中
+        // 触摸双击选中的词区间；拖动时按它向两侧扩展选区，-1 表示未处于选词拖动。
+        int wordSelectionStart = -1;
+        int wordSelectionEnd = -1;
         // 指针按下**前**的光标位置。对齐 Obsidian：拖拽选字期间"光标附近的标记显隐"
         // 冻结在这个值上，松手后再按实时光标判断 —— 否则拖选时布局跟着光标一路变形。
         int cursorBeforePress = 0;
@@ -1542,6 +1545,145 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
         return out;
     }
 
+    static bool decodeUtf8At(const std::string& value, int index, unsigned int& codepoint, int& next) {
+        const int size = static_cast<int>(value.size());
+        if (index < 0 || index >= size) {
+            return false;
+        }
+        const auto byte = [&](int at) {
+            return static_cast<unsigned char>(value[static_cast<std::size_t>(at)]);
+        };
+        const unsigned char first = byte(index);
+        if (first < 0x80) {
+            codepoint = first;
+            next = index + 1;
+            return true;
+        }
+        int length = 0;
+        unsigned int cp = 0;
+        if ((first & 0xE0) == 0xC0) {
+            length = 2;
+            cp = first & 0x1F;
+        } else if ((first & 0xF0) == 0xE0) {
+            length = 3;
+            cp = first & 0x0F;
+        } else if ((first & 0xF8) == 0xF0) {
+            length = 4;
+            cp = first & 0x07;
+        } else {
+            codepoint = first;
+            next = index + 1;
+            return true;
+        }
+        if (index + length > size) {
+            codepoint = first;
+            next = index + 1;
+            return true;
+        }
+        for (int i = 1; i < length; ++i) {
+            const unsigned char follow = byte(index + i);
+            if ((follow & 0xC0) != 0x80) {
+                codepoint = first;
+                next = index + 1;
+                return true;
+            }
+            cp = (cp << 6) | (follow & 0x3F);
+        }
+        codepoint = cp;
+        next = index + length;
+        return true;
+    }
+
+    static int previousUtf8Start(const std::string& value, int index) {
+        int at = std::clamp(index, 0, static_cast<int>(value.size()));
+        if (at <= 0) {
+            return 0;
+        }
+        --at;
+        while (at > 0 && (static_cast<unsigned char>(value[static_cast<std::size_t>(at)]) & 0xC0) == 0x80) {
+            --at;
+        }
+        return at;
+    }
+
+    static bool wordWhitespace(unsigned int cp) {
+        return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\v' || cp == '\f' ||
+            cp == 0x00A0 || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F ||
+            cp == 0x3000 || (cp >= 0x2000 && cp <= 0x200A);
+    }
+
+    static bool wordPunctuation(unsigned int cp) {
+        if (cp < 0x80) {
+            const bool letter = (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+                (cp >= 'a' && cp <= 'z') || cp == '_';
+            return !letter && !wordWhitespace(cp);
+        }
+        return (cp >= 0x2000 && cp <= 0x206F && !wordWhitespace(cp)) ||
+            (cp >= 0x3000 && cp <= 0x303F) ||
+            (cp >= 0xFE30 && cp <= 0xFE4F) ||
+            (cp >= 0xFF01 && cp <= 0xFF0F) ||
+            (cp >= 0xFF1A && cp <= 0xFF20) ||
+            (cp >= 0xFF3B && cp <= 0xFF40) ||
+            (cp >= 0xFF5B && cp <= 0xFF65);
+    }
+
+    static int wordClass(unsigned int cp) {
+        if (wordWhitespace(cp)) return 0;
+        if (wordPunctuation(cp)) return 2;
+        // Keep astral emoji/symbol runs separate from surrounding CJK/letters.
+        if (cp >= 0x1F000) return 3;
+        return 1;
+    }
+
+    // Word around a byte offset for touch double-tap selection. Contiguous
+    // ASCII alphanumerics/underscore and non-ASCII letters group together;
+    // whitespace and punctuation form their own runs.
+    static std::pair<int, int> wordRangeAt(const std::string& text, int byteIndex) {
+        const int size = static_cast<int>(text.size());
+        if (size <= 0) {
+            return {0, 0};
+        }
+        const int index = clampUtf8Boundary(text, byteIndex);
+        int start = index;
+        unsigned int cp = 0;
+        int next = index;
+        bool have = index < size && decodeUtf8At(text, index, cp, next);
+        if (!have || cp == '\n' || cp == '\r') {
+            if (index > 0) {
+                const int previous = previousUtf8Start(text, index);
+                if (decodeUtf8At(text, previous, cp, next)) {
+                    start = previous;
+                    have = true;
+                }
+            }
+        }
+        if (!have) {
+            return {index, index};
+        }
+        const int cls = wordClass(cp);
+        int begin = start;
+        while (begin > 0) {
+            const int previous = previousUtf8Start(text, begin);
+            unsigned int previousCp = 0;
+            int previousNext = previous;
+            if (!decodeUtf8At(text, previous, previousCp, previousNext) ||
+                previousNext != begin || wordClass(previousCp) != cls) {
+                break;
+            }
+            begin = previous;
+        }
+        int end = next;
+        while (end < size) {
+            unsigned int nextCp = 0;
+            int nextEnd = end;
+            if (!decodeUtf8At(text, end, nextCp, nextEnd) || wordClass(nextCp) != cls) {
+                break;
+            }
+            end = nextEnd;
+        }
+        return {clampUtf8Boundary(text, begin), clampUtf8Boundary(text, end)};
+    }
+
     static std::pair<int, int> selectionRange(const InputState& state) {
         return {std::min(state.selectionStart, state.selectionEnd), std::max(state.selectionStart, state.selectionEnd)};
     }
@@ -1554,6 +1696,8 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
         state.selectionStart = state.cursor;
         state.selectionEnd = state.cursor;
         state.dragAnchor = state.cursor;
+        state.wordSelectionStart = -1;
+        state.wordSelectionEnd = -1;
     }
 
     // 撤销历史的层数上限：达到就淘汰**最老**的一条（队首）。改造前后同一口径。
@@ -1928,6 +2072,8 @@ using TableColumnIndex = std::unordered_map<int, std::size_t>;
         state.selectionEnd = 0;
         state.dragAnchor = 0;
         state.selecting = false;
+        state.wordSelectionStart = -1;
+        state.wordSelectionEnd = -1;
         state.hasPreferredCursorX = false;
         state.followCaret = true;
         state.preferredCursorX = 0.0f;
